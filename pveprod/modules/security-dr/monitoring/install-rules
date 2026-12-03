@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+[[ $# == 1 && ( $1 == preview || $1 == apply || $1 == retire-preview || $1 == retire-apply ) ]] || {
+    printf 'Usage: install-rules {preview|apply|retire-preview|retire-apply}\n' >&2
+    exit 2
+}
+[[ $(hostname -s) == admin && $(id -un) == ops ]]
+export KUBECONFIG="$HOME/.kube/pveprod-07-04.conf"
+[[ $(kubectl get ns kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]]
+[[ $(kubectl -n observability get cm prometheus -o jsonpath='{.metadata.annotations.meta\.helm\.sh/release-name}') == stage12-prometheus ]]
+source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+release=stage12-prometheus
+registry=harbor.k8s.internal.egon.top
+robot="$HOME/.cnpl-secrets/stage12-harbor-robots.json"
+[[ -f "$robot" && ! -L "$robot" && $(stat -c '%u:%a' "$robot") == "$(id -u):600" ]]
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+export HELM_REGISTRY_CONFIG="$scratch/registry.json"
+jq -ce --arg registry "$registry" '
+    .read | {auths:{($registry):{auth:((.name+":"+.secret)|@base64)}}}
+' "$robot" > "$HELM_REGISTRY_CONFIG"
+chart_digest=sha256:e12494509cb8397439a8958e1fd8ca7dc9a432c321ac5b0bd4d8af0315f8f86e
+helm pull "oci://$registry/stage12-observability/charts/prometheus@$chart_digest" \
+    --ca-file "$HOME/.cnpl-pki/root/ca.crt" --destination "$scratch"
+archives=("$scratch"/*.tgz)
+[[ ${#archives[@]} == 1 && -f ${archives[0]} ]]
+archive=${archives[0]}
+[[ $(sha256sum "$archive" | cut -d ' ' -f1) == 4f18a8da33a2b2daff2b62c1600a23dea5578deca67c0007638aced5cc55ecb6 ]]
+helm -n observability get values "$release" -o json > "$scratch/live.json"
+kubectl -n observability get cm prometheus -o jsonpath='{.data.alerting_rules\.yml}' > "$scratch/live-rules.yml"
+python3 - "$source_dir/../../observability/prometheus/assemble-rules.py" "$scratch" "$1" <<'PY'
+import json
+import runpy
+import sys
+from pathlib import Path
+import yaml
+
+assembler, scratch = map(Path, sys.argv[1:3])
+operation = sys.argv[3]
+live = json.loads((scratch / "live.json").read_text())
+existing = live["serverFiles"]["alerting_rules.yml"]
+if existing != yaml.safe_load((scratch / "live-rules.yml").read_text()):
+    raise SystemExit("Live Prometheus rules differ from the Helm revision")
+# Both deployment entry points load the exact same Stage 12 and Stage 13 sources.
+existing = runpy.run_path(str(assembler))["assemble_rules"](operation.startswith("retire-"))
+live["serverFiles"]["alerting_rules.yml"] = existing
+(scratch / "candidate-rules.yml").write_text(yaml.safe_dump(existing, allow_unicode=True))
+(scratch / "values.json").write_text(json.dumps(live))
+PY
+kubectl -n observability exec -i deploy/prometheus -c prometheus-server -- \
+    /bin/promtool check rules /dev/stdin < "$scratch/candidate-rules.yml"
+if [[ $1 == apply || $1 == retire-apply ]]; then
+    previous=$(helm -n observability history "$release" -o json | jq -er 'map(select(.status=="deployed"))|last|.revision')
+    printf 'Previous Prometheus release revision %s\n' "$previous"
+    helm -n observability upgrade "$release" "$archive" --reset-values -f "$scratch/values.json" \
+        --rollback-on-failure --timeout 5m
+    kubectl -n observability rollout status deploy/prometheus --timeout=180s
+    kubectl -n observability rollout status sts/alertmanager --timeout=180s
+fi

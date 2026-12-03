@@ -1,0 +1,11 @@
+---
+# nexus.yml: 在 nexus VM（172.22.92.14）部署 Nexus CE、内部 TLS/HTTP2 反代、仓库与防火墙放行。
+- name: 部署与配置 Nexus Repository 服务
+  hosts: nexus
+  gather_facts: true
+  become: true
+  roles:
+    - role: nexus_server
+      tags: [nexus_server]
+    - role: host_firewall
+      tags: [host_firewall]

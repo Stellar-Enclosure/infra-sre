@@ -1,0 +1,22 @@
+[Unit]
+Description=Stage 11 GitLab Demo push relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/cnpl-stage11-webhook/webhook-relay.py
+DynamicUser=yes
+LoadCredential=token:/etc/cnpl-stage11-webhook/token
+LoadCredential=cert:/etc/cnpl-stage11-webhook/tls.crt
+LoadCredential=key:/etc/cnpl-stage11-webhook/tls.key
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+Restart=on-failure
+RestartSec=2
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

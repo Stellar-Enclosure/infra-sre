@@ -1,0 +1,139 @@
+---
+# backup.yml: 为 foundation_hosts（admin、dns、harbor、gitlab、nexus）配置 restic 加密备份、
+# 初始化 PVE 模拟备份目标仓库、执行全量备份、清理旧快照并校验仓库完整性。
+# 用法：
+#   1) 仅生成/更新客户端密钥与配置：ansible-playbook playbooks/backup.yml -e backup_run_now=false
+#   2) 同步 authorized_keys 至 ProdPVE92 后执行完整备份与校验：ansible-playbook playbooks/backup.yml
+
+- name: 准备 restic 加密仓库口令（仅保存在 admin 受限目录）
+  hosts: admin
+  gather_facts: false
+  become: false
+  vars:
+    backup_secrets_dir: /home/ops/.cnpl-secrets
+  tasks:
+    - name: 确保 /home/ops/.cnpl-secrets 目录存在
+      ansible.builtin.file:
+        path: "{{ backup_secrets_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: 生成 32 位随机 restic 仓库口令（已存在则保持不变）
+      ansible.builtin.set_fact:
+        backup_password_ready: "{{ lookup('ansible.builtin.password', backup_secrets_dir ~ '/restic_password', length=32, chars=['ascii_letters', 'digits']) | length > 0 }}"
+      no_log: true
+
+    - name: 收紧 restic_password 权限为 0600
+      ansible.builtin.file:
+        path: "{{ backup_secrets_dir }}/restic_password"
+        mode: "0600"
+
+- name: 在基础服务主机配置 restic 客户端与每日备份定时器
+  hosts: foundation_hosts
+  gather_facts: false
+  become: true
+  roles:
+    - role: backup_client
+      tags: [backup_client]
+
+- name: 导出 foundation_hosts 的备份公钥清单供 ProdPVE92 模拟备份目标授权
+  hosts: admin
+  gather_facts: false
+  become: false
+  vars:
+    backup_auth_keys_file: /home/ops/.cnpl-cache/restic/authorized_keys
+  tasks:
+    - name: 确保控制端 restic 缓存目录存在
+      ansible.builtin.file:
+        path: /home/ops/.cnpl-cache/restic
+        state: directory
+        mode: "0755"
+
+    - name: 汇总所有基础服务主机的 id_restic.pub 至 authorized_keys（带 restrict 限制）
+      ansible.builtin.copy:
+        dest: "{{ backup_auth_keys_file }}"
+        mode: "0644"
+        content: |
+          {% for h in groups['foundation_hosts'] | sort %}
+          restrict {{ hostvars[h]['backup_client_ssh_pub']['content'] | b64decode | trim }}
+          {% endfor %}
+
+- name: 初始化 restic 仓库并串行执行全量备份与仓库检查
+  hosts: admin
+  gather_facts: false
+  become: true
+  tasks:
+    - name: 检查 SFTP 备份目标连通性与仓库状态
+      when: backup_run_now | default(true) | bool
+      ansible.builtin.shell: |
+        set -euo pipefail
+        set -a; . /etc/restic/env; set +a
+        if /usr/local/bin/restic cat config >/dev/null 2>&1; then
+          echo "repo_exists"
+        else
+          /usr/local/bin/restic init
+        fi
+      register: backup_repo_init
+      changed_when: "'created restic repository' in backup_repo_init.stdout"
+
+- name: 在所有基础服务主机串行执行一次实际备份
+  hosts: foundation_hosts
+  gather_facts: false
+  become: true
+  serial: 1
+  tasks:
+    - name: 触发 cnpl-backup.service 并核对结果
+      when: backup_run_now | default(true) | bool
+      block:
+        - name: 触发 cnpl-backup.service 立即备份
+          ansible.builtin.command: systemctl start cnpl-backup.service
+          async: 1800
+          poll: 10
+          changed_when: true
+
+        - name: 断言 cnpl-backup.service 执行结果为 success
+          ansible.builtin.command: systemctl show -p Result --value cnpl-backup.service
+          register: backup_svc_result
+          changed_when: false
+          failed_when: backup_svc_result.stdout | trim != 'success'
+
+        - name: 采集本次备份摘要日志
+          ansible.builtin.shell: journalctl -u cnpl-backup.service -n 60 --no-pager -o cat | grep -E '^(Files|Dirs|Added to the repository|processed|snapshot .* saved)' | tail -n 6 || true
+          register: backup_svc_log
+          changed_when: false
+
+        - name: 显示主机备份摘要
+          ansible.builtin.debug:
+            msg: "{{ backup_svc_log.stdout_lines }}"
+
+- name: 备份后校验 Nexus 恢复可用性、执行仓库 prune 与完整性检查
+  hosts: admin
+  gather_facts: false
+  become: true
+  tasks:
+    - name: 备份后等待 Nexus 恢复并检查 restic 仓库
+      when: backup_run_now | default(true) | bool
+      block:
+        - name: 等待 Nexus 服务在备份重启后恢复 healthy（200）
+          ansible.builtin.uri:
+            url: https://nexus.svc.internal.egon.top/service/rest/v1/status
+            method: GET
+            status_code: 200
+          register: backup_nexus_ready
+          retries: 30
+          delay: 3
+          until: backup_nexus_ready.status == 200
+
+        - name: 执行 restic prune、列出快照并执行全量结构与数据抽样检查
+          ansible.builtin.shell: |
+            set -euo pipefail
+            set -a; . /etc/restic/env; set +a
+            /usr/local/bin/restic --retry-lock 10m prune
+            /usr/local/bin/restic --retry-lock 10m snapshots --compact
+            /usr/local/bin/restic --retry-lock 10m check --read-data-subset=10%
+          register: backup_repo_check
+          changed_when: true
+
+        - name: 输出仓库快照与校验结果
+          ansible.builtin.debug:
+            msg: "{{ backup_repo_check.stdout_lines }}"

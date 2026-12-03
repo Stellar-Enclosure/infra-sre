@@ -1,0 +1,32 @@
+[Unit]
+Description=Stage 12 immutable Proxmox PVE metrics exporter
+After=network.target pveproxy.service
+Wants=pveproxy.service
+
+[Service]
+DynamicUser=yes
+RootDirectory={{ alloy_host_pve_root }}
+WorkingDirectory=/
+MountAPIVFS=yes
+ExecStart=/opt/prometheus-pve-exporter/bin/pve_exporter --config.file=%d/pve.yml --web.listen-address=127.0.0.1:9221 --no-collector.backup-info --no-collector.qdevice --no-collector.replication --no-collector.subscription
+BindReadOnlyPaths=/etc/cnpl-stage12-pve-exporter/pve-ca.pem:/etc/pve-root-ca.pem
+LoadCredential=pve.yml:/etc/cnpl-stage12-pve-exporter/pve.yml
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=128M
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target

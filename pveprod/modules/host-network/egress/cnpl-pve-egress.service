@@ -1,0 +1,16 @@
+[Unit]
+Description=PVE vmbr1 transparent egress rules for Mihomo
+BindsTo=mihomo.service
+After=mihomo.service cnpl-pve-network.service
+Requires=cnpl-pve-network.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/usr/sbin/nft -c -f /etc/nftables.d/pve-egress.nft
+ExecStart=/usr/sbin/nft -f /etc/nftables.d/pve-egress.nft
+ExecReload=/usr/sbin/nft -f /etc/nftables.d/pve-egress.nft
+ExecStop=/usr/sbin/nft destroy table ip cnpl_pve_egress
+
+[Install]
+WantedBy=multi-user.target

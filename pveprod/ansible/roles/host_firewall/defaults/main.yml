@@ -1,0 +1,20 @@
+---
+host_firewall_zone: public
+host_firewall_backup_dir: /root/firewalld.before-cnpl-base
+host_firewall_ssh_ipset_name: cnpl-ssh-mgmt
+host_firewall_ssh_rich_rule: >-
+  rule family="ipv4" source ipset="{{ host_firewall_ssh_ipset_name }}" port port="22" protocol="tcp" accept
+host_firewall_ssh_sources:
+  - 172.22.92.15/32
+host_firewall_removed_services:
+  - cockpit
+  - dhcpv6-client
+  - ssh
+host_firewall_services: []
+host_firewall_ports: []
+host_firewall_rich_rules: []
+host_firewall_removed_rich_rules: []
+host_firewall_role_services: []
+host_firewall_role_ports: []
+host_firewall_role_rich_rules: []
+host_firewall_extra_ipsets: {}

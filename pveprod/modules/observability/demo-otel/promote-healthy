@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+version=${1:-}
+digest=${2:-}
+[[ $version == v4 || $version == v6 || $version == v7 || $version == v8 ]]
+[[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+[[ $(hostname -s) == admin && $(id -un) == ops ]]
+export KUBECONFIG="$HOME/.kube/pveprod-07-04.conf"
+export PATH="$HOME/.local/bin:$PATH"
+[[ $(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]]
+
+expected_image="harbor.k8s.internal.egon.top/baseline-java/java@$digest"
+target=baseline-prod
+
+kube() { kubectl --request-timeout=10s -n "$target" "$@"; }
+paused_at() {
+    local stable=$1 canary=$2 current route
+    for _ in {1..100}; do
+        current=$(kube get rollout baseline-java -o json)
+        if jq -e --arg image "$expected_image" '
+            .spec.template.spec.containers[0].image == $image and .status.abort == true
+        ' <<<"$current" >/dev/null; then
+            printf 'Healthy promotion candidate was aborted\n' >&2
+            return 1
+        fi
+        if jq -e --arg image "$expected_image" '
+            .status.currentStepIndex as $step |
+            .spec.template.spec.containers[0].image == $image and
+            .status.phase == "Paused" and (.spec.strategy.canary.steps[$step] | has("pause"))
+        ' <<<"$current" >/dev/null; then
+            route=$(kube get httproute baseline-java -o json)
+            if jq -e --argjson stable "$stable" --argjson canary "$canary" '
+                (.spec.rules[0].backendRefs | map({key: .name, value: .weight}) | from_entries) ==
+                {"baseline-java-stable": $stable, "baseline-java-canary": $canary}
+            ' <<<"$route" >/dev/null; then
+                printf 'Healthy canary pause verified at %s%%\n' "$canary"
+                return 0
+            fi
+        fi
+        sleep 3
+    done
+    return 1
+}
+
+paused_at 90 10
+port_log=$(mktemp)
+kube port-forward --address 127.0.0.1 svc/baseline-java-canary :8080 >"$port_log" 2>&1 &
+forward=$!
+close_forward() { kill "$forward" 2>/dev/null || true; wait "$forward" 2>/dev/null || true; rm -f "$port_log"; }
+trap close_forward EXIT
+port=
+for _ in {1..25}; do
+    port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$port_log")
+    [[ -z $port ]] || break
+    kill -0 "$forward"
+    sleep 0.25
+done
+[[ $port =~ ^[0-9]+$ ]]
+address="http://127.0.0.1:$port"
+curl -fsS --max-time 8 "$address/api/version" | jq -e --arg v "$version" '.version == $v' >/dev/null
+curl -fsS --max-time 12 --header 'X-CNPL-Stage12-Probe: trace-drill' \
+    --header "traceparent: 00-$(openssl rand -hex 16)-$(openssl rand -hex 8)-01" "$address/api/stage12/trace-probe" |
+    jq -e '.status == "pass" and (.trace_id | length == 32)' >/dev/null
+curl -fsS --max-time 5 --header 'X-CNPL-Stage12-Probe: release-drill' "$address/api/stage12/release-probe" >/dev/null
+close_forward
+trap - EXIT
+
+kubectl argo rollouts promote baseline-java -n "$target"
+paused_at 50 50
+kubectl argo rollouts promote baseline-java -n "$target"
+kubectl argo rollouts status baseline-java -n "$target" --timeout 180s
+current=$(kube get rollout baseline-java -o json)
+jq -e --arg image "$expected_image" '
+    .status.phase == "Healthy" and .status.abort != true and .status.stableRS == .status.currentPodHash and
+    .spec.template.spec.containers[0].image == $image and .status.availableReplicas >= 2
+' <<<"$current" >/dev/null

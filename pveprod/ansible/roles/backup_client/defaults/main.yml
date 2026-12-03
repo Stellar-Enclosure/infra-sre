@@ -1,0 +1,85 @@
+---
+backup_restic_version: "0.19.1"
+backup_restic_cache_dir: /home/ops/.cnpl-cache/restic
+backup_restic_binary: "{{ backup_restic_cache_dir }}/restic_{{ backup_restic_version }}_linux_amd64"
+backup_secrets_dir: /home/ops/.cnpl-secrets
+backup_password_file: "{{ backup_secrets_dir }}/restic_password"
+
+# 模拟异机备份目标：ProdPVE92（vmbr1 网关 172.22.92.1）上的受限 SFTP-only 账户 cnpl-restic
+backup_repo_host: "172.22.92.1"
+backup_repo_alias: cnpl-backup-target
+backup_repo_user: cnpl-restic
+backup_repo_path: /srv/backup/restic/pveprod
+backup_repository: "sftp:{{ backup_repo_alias }}:{{ backup_repo_path }}"
+backup_server_host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGBI5FAw+ihfTAWUDf7s8kTlZve5mgMBXDH5xJoGRncs root@Kpl"
+
+backup_schedule: "*-*-* 02:30:00"
+backup_keep: "--keep-daily 7 --keep-weekly 4 --keep-monthly 3"
+
+backup_jobs:
+  admin:
+    host: admin.mgmt.internal.egon.top
+    pre: ""
+    post: ""
+    excludes: []
+    paths:
+      - /home/ops/.cnpl-pki
+      - /home/ops/.cnpl-secrets
+      - /home/ops/cnpl-pveprod/ansible/inventories
+  dns:
+    host: dns.mgmt.internal.egon.top
+    pre: |
+      named-checkconf /etc/named.conf
+    post: ""
+    excludes:
+      - /var/named/chroot
+      - /var/named/data
+      - /var/named/dynamic
+    paths:
+      - /etc/named.conf
+      - /etc/named.rfc1912.zones
+      - /etc/named
+      - /var/named
+  gitlab:
+    host: gitlab.svc.internal.egon.top
+    pre: |
+      rm -f /var/opt/gitlab/backups/*_gitlab_backup.tar
+      gitlab-backup create STRATEGY=copy CRON=1
+    post: ""
+    excludes: []
+    paths:
+      - /etc/gitlab
+      - /var/opt/gitlab/backups
+  nexus:
+    host: nexus.svc.internal.egon.top
+    pre: |
+      systemctl stop nexus
+    post: |
+      systemctl start nexus
+    excludes:
+      - /srv/nexus/data/tmp
+      - /srv/nexus/data/cache
+      - /srv/nexus/data/log
+    paths:
+      - /srv/nexus/data
+      - /etc/pki/cnpl-nexus
+      - /etc/nginx/conf.d
+  harbor:
+    host: harbor.k8s.internal.egon.top
+    pre: |
+      mkdir -p /var/tmp/cnpl-harbor-db
+      chmod 0700 /var/tmp/cnpl-harbor-db
+      docker exec harbor-db pg_dumpall -U postgres > /var/tmp/cnpl-harbor-db/harbor-pg.sql
+      chmod 0600 /var/tmp/cnpl-harbor-db/harbor-pg.sql
+    post: |
+      rm -rf /var/tmp/cnpl-harbor-db
+    excludes: []
+    paths:
+      - /opt/cnpl-harbor
+      - /etc/cnpl-harbor
+      - /etc/pki/cnpl-harbor
+      - /etc/nginx/conf.d
+      - /data/secret
+      - /data/ca_download
+      - /data/registry
+      - /var/tmp/cnpl-harbor-db

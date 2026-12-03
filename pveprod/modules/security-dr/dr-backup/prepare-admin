@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+[[ $(hostname -s) == admin && $(id -un) == ops ]]
+[[ $(kubectl --kubeconfig=/home/ops/.kube/pveprod-07-04.conf get ns kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]]
+private="$HOME/.cnpl-secrets/stage13-dr-backup"
+state="$HOME/.local/state/cnpl/pveprod-13-dr-backup"
+for directory in "$private" "$state"; do
+    mkdir -p -m 0700 "$directory"
+    [[ ! -L $directory && $(stat -c '%U:%a' "$directory") == ops:700 ]]
+done
+unset GPG_TTY
+if [[ ! -e "$private/passphrase" && ! -L "$private/passphrase" ]]; then
+    set -o noclobber
+    openssl rand -hex 48 > "$private/passphrase"
+    set +o noclobber
+fi
+if [[ ! -e "$private/destination.json" && ! -L "$private/destination.json" ]]; then
+    install -m 0600 destination.example.json "$private/destination.json"
+fi
+if [[ ! -e "$private/manifest-signing.key" && ! -L "$private/manifest-signing.key" ]]; then
+    set -o noclobber
+    openssl genpkey -algorithm ED25519 > "$private/manifest-signing.key"
+    set +o noclobber
+fi
+if [[ ! -e "$private/pve-export-key" && ! -L "$private/pve-export-key" ]]; then
+    ssh-keygen -q -t ed25519 -N '' -C cnpl-stage13-pve-config-only -f "$private/pve-export-key"
+fi
+if [[ ! -e "$private/pve-known-hosts" && ! -L "$private/pve-known-hosts" ]]; then
+    set -o noclobber
+    printf '%s\n' '172.22.92.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGBI5FAw+ihfTAWUDf7s8kTlZve5mgMBXDH5xJoGRncs' > "$private/pve-known-hosts"
+    set +o noclobber
+fi
+for file in passphrase destination.json manifest-signing.key pve-export-key pve-known-hosts; do
+    [[ ! -L $private/$file && $(stat -c '%U:%a' "$private/$file") == ops:600 ]]
+done

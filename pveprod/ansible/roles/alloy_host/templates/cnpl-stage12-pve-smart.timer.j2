@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh read-only PVE SSD SMART data
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

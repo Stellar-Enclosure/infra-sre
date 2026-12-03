@@ -1,0 +1,44 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: baseline-java-prometheus
+  namespace: baseline-prod
+spec:
+  args:
+    - name: canary-hash
+  metrics:
+    - name: canary-request-rate-and-errors
+      initialDelay: 90s
+      interval: 15s
+      count: 3
+      failureLimit: 0
+      consecutiveErrorLimit: 0
+      successCondition: len(result) == 1 && result[0] >= 0 && result[0] < 0.01
+      failureCondition: len(result) != 1 || !(result[0] >= 0 && result[0] < 0.01)
+      provider:
+        prometheus:
+          address: http://prometheus.observability.svc.cluster.local:9090
+          timeout: 8
+          query: |
+            (
+              (
+                sum(increase(http_server_requests_seconds_count{namespace="baseline-prod",app="baseline-java",rollout_hash="{{args.canary-hash}}",uri=~"/api/.*",status=~"5.."}[2m]))
+                or vector(0)
+              ) /
+              sum(increase(http_server_requests_seconds_count{namespace="baseline-prod",app="baseline-java",rollout_hash="{{args.canary-hash}}",uri=~"/api/.*"}[2m]))
+            )
+            and on() sum(increase(http_server_requests_seconds_count{namespace="baseline-prod",app="baseline-java",rollout_hash="{{args.canary-hash}}",uri=~"/api/.*"}[2m])) >= 5
+    - name: canary-p99
+      initialDelay: 90s
+      interval: 15s
+      count: 3
+      failureLimit: 0
+      consecutiveErrorLimit: 0
+      successCondition: len(result) == 1 && result[0] >= 0 && result[0] < 0.5
+      failureCondition: len(result) != 1 || !(result[0] >= 0 && result[0] < 0.5)
+      provider:
+        prometheus:
+          address: http://prometheus.observability.svc.cluster.local:9090
+          timeout: 8
+          query: |
+            histogram_quantile(0.99, sum by (le) (rate(http_server_requests_seconds_bucket{namespace="baseline-prod",app="baseline-java",rollout_hash="{{args.canary-hash}}",uri=~"/api/.*"}[2m])))

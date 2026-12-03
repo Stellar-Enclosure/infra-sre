@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+[[ ${1:-} == --install ]]
+./prepare-admin
+private="$HOME/.cnpl-secrets/stage13-dr-backup"
+pve=(ssh -T -oBatchMode=yes -oIdentitiesOnly=yes -oStrictHostKeyChecking=yes
+     "-oUserKnownHostsFile=$private/pve-known-hosts" -i "$private/pve-export-key" root@172.22.92.1)
+if "${pve[@]}" 'hostname -s' >/dev/null 2>&1; then
+    printf '%s\n' 'PVE config exporter allowed an arbitrary command' >&2
+    exit 1
+fi
+"${pve[@]}" </dev/null | tar -tzf - >/dev/null
+install_dir=/usr/local/libexec/cnpl-stage13-dr-backup
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+/usr/bin/python3 -B - "$stage/etcdutl" <<'PY'
+import sys
+from pathlib import Path
+from collect import etcd_utility
+etcd_utility(Path(sys.argv[1]))
+PY
+[[ $("$stage/etcdutl" version | head -n1) == 'etcdutl version: 3.6.6' ]]
+openssl pkey -in "$private/manifest-signing.key" -pubout -out "$stage/manifest-signing.pub"
+sudo -n install -d -m 0755 -o root -g root "$install_dir"
+sudo -n install -m 0644 -o root -g root artifact_locks.py collect.py backup.py publish-metrics.py artifact-locks.tar.gz "$install_dir/"
+if sudo -n test -e "$install_dir/manifest-signing.pub"; then
+    sudo -n cmp "$stage/manifest-signing.pub" "$install_dir/manifest-signing.pub"
+fi
+sudo -n install -m 0644 -o root -g root "$stage/manifest-signing.pub" "$install_dir/manifest-signing.pub"
+sudo -n install -m 0755 -o root -g root "$stage/etcdutl" "$install_dir/etcdutl"
+sudo -n install -m 0644 -o root -g root cnpl-stage13-dr-backup.{service,timer} /etc/systemd/system/
+sudo -n restorecon -R "$install_dir" /etc/systemd/system/cnpl-stage13-dr-backup.{service,timer}
+sudo -n systemd-analyze verify /etc/systemd/system/cnpl-stage13-dr-backup.{service,timer}
+sudo -n systemctl daemon-reload

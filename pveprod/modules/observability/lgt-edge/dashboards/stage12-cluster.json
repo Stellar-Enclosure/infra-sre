@@ -1,0 +1,1692 @@
+{
+  "uid": "stage12-cluster",
+  "title": "Kubernetes · 节点与工作负载",
+  "description": "PVE 生产平台观测。容量、告警与采集状态使用统一口径。时间显示采用浏览器时区。",
+  "tags": [
+    "pveprod",
+    "stage12",
+    "sre"
+  ],
+  "schemaVersion": 39,
+  "version": 2,
+  "editable": false,
+  "timezone": "browser",
+  "refresh": "30s",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "namespace",
+        "label": "工作负载命名空间",
+        "type": "query",
+        "hide": 0,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "refresh": 2,
+        "sort": 1,
+        "datasource": {
+          "type": "prometheus",
+          "uid": "stage12-prometheus"
+        },
+        "query": {
+          "query": "label_values(cnpl_kube_pod_status_phase, namespace)",
+          "refId": "StandardVariableQuery"
+        },
+        "definition": "label_values(cnpl_kube_pod_status_phase, namespace)"
+      },
+      {
+        "name": "node",
+        "label": "节点",
+        "type": "query",
+        "hide": 0,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "refresh": 2,
+        "sort": 1,
+        "datasource": {
+          "type": "prometheus",
+          "uid": "stage12-prometheus"
+        },
+        "query": {
+          "query": "label_values(cnpl_kube_node_condition, node)",
+          "refId": "StandardVariableQuery"
+        },
+        "definition": "label_values(cnpl_kube_node_condition, node)"
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "title": "平台总览 · 告警与恢复",
+      "type": "link",
+      "url": "https://grafana.k8s.internal.egon.top/d/stage12-overview",
+      "targetBlank": false,
+      "includeVars": false,
+      "keepTime": true
+    },
+    {
+      "title": "外围主机 · 容量与入口",
+      "type": "link",
+      "url": "https://grafana.k8s.internal.egon.top/d/stage12-hosts",
+      "targetBlank": false,
+      "includeVars": false,
+      "keepTime": true
+    },
+    {
+      "title": "Ceph · 容量与数据路径",
+      "type": "link",
+      "url": "https://grafana.k8s.internal.egon.top/d/stage12-ceph",
+      "targetBlank": false,
+      "includeVars": false,
+      "keepTime": true
+    },
+    {
+      "title": "PostgreSQL · Redis · RabbitMQ",
+      "type": "link",
+      "url": "https://grafana.k8s.internal.egon.top/d/stage12-data",
+      "targetBlank": false,
+      "includeVars": false,
+      "keepTime": true
+    },
+    {
+      "title": "交付平台 · GitLab 与 Argo",
+      "type": "link",
+      "url": "https://grafana.k8s.internal.egon.top/d/stage12-delivery",
+      "targetBlank": false,
+      "includeVars": false,
+      "keepTime": true
+    },
+    {
+      "title": "Baseline Demo · RED 与 SLO",
+      "type": "link",
+      "url": "https://grafana.k8s.internal.egon.top/d/stage12-demo-red",
+      "targetBlank": false,
+      "includeVars": false,
+      "keepTime": true
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "节点概览",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "id": 2,
+      "title": "Ready 节点",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 10
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(cnpl_kube_node_condition{condition=\"Ready\",status=\"true\",node=~\"${node:regex}\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{instance}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "最高 CPU",
+      "type": "gauge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.85
+              }
+            ]
+          },
+          "mappings": [],
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(1-avg by(node)(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",node=~\"${node:regex}\"}[$__rate_interval])))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{instance}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "最高内存",
+      "type": "gauge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.85
+              }
+            ]
+          },
+          "mappings": [],
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(1-node_memory_MemAvailable_bytes{job=\"node\",node=~\"${node:regex}\"}/node_memory_MemTotal_bytes{job=\"node\",node=~\"${node:regex}\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{instance}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "根分区最高水位",
+      "type": "gauge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.85
+              }
+            ]
+          },
+          "mappings": [],
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(1-node_filesystem_avail_bytes{job=\"node\",mountpoint=\"/\",node=~\"${node:regex}\"}/node_filesystem_size_bytes{job=\"node\",mountpoint=\"/\",node=~\"${node:regex}\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{instance}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "节点 Ready 状态",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "cnpl_kube_node_condition{condition=\"Ready\",status=\"true\",node=~\"${node:regex}\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{node}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "CPU 使用率",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.85
+              }
+            ]
+          },
+          "mappings": [],
+          "min": 0,
+          "max": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "1-avg by(node)(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",node=~\"${node:regex}\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{node}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "内存使用率",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 13
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.85
+              }
+            ]
+          },
+          "mappings": [],
+          "min": 0,
+          "max": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "1-node_memory_MemAvailable_bytes{job=\"node\",node=~\"${node:regex}\"}/node_memory_MemTotal_bytes{job=\"node\",node=~\"${node:regex}\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{node}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "根分区使用率",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 13
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.85
+              }
+            ]
+          },
+          "mappings": [],
+          "min": 0,
+          "max": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "1-node_filesystem_avail_bytes{job=\"node\",mountpoint=\"/\",node=~\"${node:regex}\"}/node_filesystem_size_bytes{job=\"node\",mountpoint=\"/\",node=~\"${node:regex}\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{node}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "row",
+      "title": "工作负载与节点问题",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 21
+      }
+    },
+    {
+      "id": 11,
+      "title": "Pod 阶段分布",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 22
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(namespace,phase)(cnpl_kube_pod_status_phase{namespace=~\"${namespace:regex}\"} * on(namespace,pod,uid) group_left(node) cnpl_kube_pod_info{node=~\"${node:regex}\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{phase}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "Pod 容器 1h 重启",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 22
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(namespace,pod)(increase(cnpl_kube_pod_container_restarts_total{namespace=~\"${namespace:regex}\"}[1h]) * on(namespace,pod,uid) group_left(node) cnpl_kube_pod_info{node=~\"${node:regex}\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{pod}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "title": "Pod 异常原因",
+      "type": "table",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "无异常时为空，采集健康由独立 KPI 检查。",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 30
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Value",
+            "desc": true
+          }
+        ],
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(cnpl_kube_pod_status_reason{namespace=~\"${namespace:regex}\"} * on(namespace,pod,uid) group_left(node) cnpl_kube_pod_info{node=~\"${node:regex}\"}) > 0",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{instance}}",
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "title": "NPD 持续问题",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 30
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by(node,type,reason)(problem_gauge{node=~\"${node:regex}\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{node}} {{type}} {{reason}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "title": "NPD 5m 新事件",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 38
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(node,reason)(increase(problem_counter{node=~\"${node:regex}\"}[5m]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{node}} {{reason}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "title": "DiskPressure 条件",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 38
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "cnpl_kube_node_condition{node=~\"${node:regex}\",condition=\"DiskPressure\",status=\"true\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{node}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "type": "row",
+      "title": "入口与网络组件",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 46
+      }
+    },
+    {
+      "id": 18,
+      "title": "MetalLB 采集",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 47
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "up{job=~\"metallb-(controller|speaker)\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{job}} {{node}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "title": "MetalLB 地址池占用",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 47
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "min": 0,
+          "max": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "metallb_allocator_addresses_in_use_total / metallb_allocator_addresses_total",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{pool}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "title": "Cilium Envoy 在线",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 55
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "envoy_server_live{job=\"cilium-envoy\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{node}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "title": "Gateway API 功能已启用",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "表示功能开关；入口 HTTPS 可用性在平台总览与 TLS 探针查看。",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 55
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "cilium_operator_feature_adv_connect_and_lb_gateway_api_enabled",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{instance}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    }
+  ]
+}

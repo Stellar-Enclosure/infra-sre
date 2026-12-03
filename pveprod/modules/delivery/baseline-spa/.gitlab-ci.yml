@@ -1,0 +1,26 @@
+include:
+  - local: /ci/release.yml
+
+variables:
+  BASELINE_COMPONENT: spa
+  BASELINE_CHART: chart/baseline-spa
+  BASELINE_IMAGE_REPOSITORY: harbor.k8s.internal.egon.top/baseline-spa/spa
+
+verify:
+  extends: .baseline-verify
+  image: harbor.k8s.internal.egon.top/stage11-platform/node@sha256:acaf2d5ed8d725de4e228d0006c1f72a79df17bd332a2d83d9ba173e703be04d
+  script:
+    - |
+      set -eu
+      . pveprod/ci/dependencies.sh
+      export NPM_CONFIG_CAFILE="$CNPL_CA_FILE" NODE_EXTRA_CA_CERTS="$CNPL_CA_FILE"
+      export NPM_CONFIG_CACHE="$(mktemp -d)"
+      export NPM_CONFIG_UPDATE_NOTIFIER=false
+      trap 'rm -rf -- "$NPM_CONFIG_CACHE" "$CNPL_DEPENDENCIES_DIRECTORY"' EXIT
+      node scripts/verify-lock.mjs
+      npm ci --ignore-scripts --no-audit --no-fund --loglevel=http
+      npm run check
+      npm run build
+  artifacts:
+    expire_in: 1 day
+    paths: [dist/]

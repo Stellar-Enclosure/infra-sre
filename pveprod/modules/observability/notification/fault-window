@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Run on admin during the Stage 12 L5 acceptance exercise.
+set -euo pipefail
+umask 077
+export KUBECONFIG="$HOME/.kube/pveprod-07-04.conf"
+[[ $(hostname -s) == admin && $(id -un) == ops ]]
+[[ $(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]]
+[[ $(kubectl get namespace observability -o jsonpath='{.metadata.labels.app\.kubernetes\.io/part-of}') == pveprod-stage12 ]]
+case ${1:-} in
+    watchdog) mode=watchdog; seconds=230 ;;
+    loki) mode=loki; seconds=150 ;;
+    *) printf 'Usage: fault-window watchdog|loki [--check]\n' >&2; exit 2 ;;
+esac
+[[ $# == 1 || ( $# == 2 && $2 == --check ) ]]
+
+name="stage12-drill-$mode-$(openssl rand -hex 6)"
+unit="cnpl-$name-rollback"
+scratch=$(mktemp)
+created=0
+armed=0
+cleanup() {
+    if ((created)); then
+        kubectl -n observability delete cnp "$name" --ignore-not-found --request-timeout=15s -o name || return
+    fi
+    if ((armed)); then
+        sudo -n systemctl stop "$unit.timer" || true
+    fi
+    rm -f -- "$scratch"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+if [[ $mode == watchdog ]]; then
+    cat >"$scratch" <<YAML
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata: {name: $name, namespace: observability}
+spec:
+  endpointSelector:
+    matchLabels: {observability.egon.top/component: alertmanager}
+  egressDeny:
+    - toCIDR: [172.22.92.15/32]
+      toPorts:
+        - ports: [{port: "9444", protocol: TCP}]
+YAML
+else
+    cat >"$scratch" <<YAML
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata: {name: $name, namespace: observability}
+specs:
+  - endpointSelector:
+      matchLabels: {observability.egon.top/component: loki}
+    ingressDeny:
+      - fromEndpoints:
+          - matchLabels: {k8s:io.kubernetes.pod.namespace: observability, k8s:observability.egon.top/component: ingest}
+          - matchLabels: {k8s:io.kubernetes.pod.namespace: observability, k8s:observability.egon.top/component: alloy-cluster}
+          - matchLabels: {k8s:io.kubernetes.pod.namespace: observability-node, k8s:observability.egon.top/component: alloy-node}
+        toPorts:
+          - ports: [{port: "3100", protocol: TCP}]
+  - endpointSelector:
+      matchExpressions:
+        - {key: observability.egon.top/component, operator: In, values: [loki, tempo]}
+    egressDeny:
+      - toNodes:
+          - matchLabels: {kubernetes.io/hostname: storage02}
+        toPorts:
+          - ports: [{port: "443", protocol: TCP}]
+YAML
+fi
+kubectl create --dry-run=server -f "$scratch" -o name
+[[ ${2:-} != --check ]] || exit 0
+sudo -n systemd-run --unit="$unit" --on-active="$((seconds + 20))s" --property=User=ops \
+    /usr/bin/kubectl --kubeconfig="$KUBECONFIG" --request-timeout=30s \
+    -n observability delete cnp "$name" --ignore-not-found
+armed=1
+sudo -n systemctl is-active "$unit.timer" >/dev/null
+kubectl create -f "$scratch" -o name
+created=1
+kubectl -n observability wait "cnp/$name" --for='jsonpath={.status.conditions[?(@.type=="Valid")].status}=True' --timeout=12s
+printf 'Stage 12 %s test active for %s seconds, fallback timer armed\n' "$mode" "$seconds"
+sleep "$seconds"

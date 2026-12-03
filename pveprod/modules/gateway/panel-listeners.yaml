@@ -1,0 +1,64 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: internal
+  namespace: cnpl-0801
+spec:
+  gatewayClassName: cnpl-internal
+  listeners:
+    - name: console-https
+      hostname: console.k8s.internal.egon.top
+      protocol: HTTPS
+      port: 443
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpl-0901
+        kinds: [{kind: HTTPRoute}]
+      tls:
+        mode: Terminate
+        certificateRefs: [{name: cnpl-0901-console-tls}]
+    - name: rancher-https
+      hostname: rancher.egon.top
+      protocol: HTTPS
+      port: 443
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              kubernetes.io/metadata.name: cattle-system
+        kinds: [{kind: HTTPRoute}]
+      tls:
+        mode: Terminate
+        certificateRefs: [{name: cnpl-0901-rancher-tls}]
+    - name: dashboard-https
+      hostname: dashboard.k8s.internal.egon.top
+      protocol: HTTPS
+      port: 443
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpl-0901
+        kinds: [{kind: HTTPRoute}]
+      tls:
+        mode: Terminate
+        certificateRefs: [{name: cnpl-0901-panel-aliases-tls}]
+    - name: hubble-https
+      hostname: hubble.k8s.internal.egon.top
+      protocol: HTTPS
+      port: 443
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpl-0901
+        kinds: [{kind: HTTPRoute}]
+      tls:
+        mode: Terminate
+        certificateRefs: [{name: cnpl-0901-panel-aliases-tls}]

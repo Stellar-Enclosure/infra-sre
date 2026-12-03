@@ -1,0 +1,30 @@
+---
+- name: 允许三台数据节点的 PostgreSQL 备份流量进入 storage02 上的 RGW
+  hosts: storage02
+  gather_facts: false
+  become: true
+  tasks:
+    - name: 核对 RGW 宿主机及来源节点映射
+      ansible.builtin.assert:
+        that:
+          - ansible_host == '172.22.92.107'
+          - hostvars.storage01.ansible_host == '172.22.92.106'
+          - hostvars.storage03.ansible_host == '172.22.92.108'
+        quiet: true
+
+    - name: 限定 RGW 的 TCP 443 来源
+      ansible.posix.firewalld:
+        zone: "{{ host_firewall_zone }}"
+        rich_rule: 'rule family="ipv4" source address="{{ item }}" destination address="172.22.92.107/32" port port="443" protocol="tcp" accept'
+        permanent: true
+        immediate: true
+        state: "{{ 'enabled' if (storage_data_rgw_enabled | default(true) | bool) else 'disabled' }}"
+      loop:
+        - 172.22.92.106/32
+        - 172.22.92.108/32
+        - 10.244.6.0/24
+
+    - name: 校验永久规则
+      ansible.builtin.command: firewall-cmd --check-config
+      changed_when: false
+      check_mode: false

@@ -1,0 +1,43 @@
+---
+# dns 主机自身保持独立上游引导 DNS（114.114.114.114），不指回自身 172.22.92.11，避免 DNS 服务故障时失去恢复解析路径。
+dns_client_allow_on_server: true
+dns_client_servers:
+  - 114.114.114.114
+dns_client_search: []
+dns_client_verify_domains:
+  - download.rockylinux.org
+
+# 第 09 步已将内网面板域名切到 Gateway VIP。
+k8s_access_dns_console_gateway: true
+k8s_access_dns_data_panels:
+  - rabbit-test.k8s.internal.egon.top
+  - rabbit-prod.k8s.internal.egon.top
+  - redis.k8s.internal.egon.top
+k8s_access_dns_delivery_panels:
+  - argocd.k8s.internal.egon.top
+  - baseline-test.k8s.internal.egon.top
+  - baseline-prod.k8s.internal.egon.top
+k8s_access_dns_observability_panels:
+  - grafana.k8s.internal.egon.top
+  - prometheus.k8s.internal.egon.top
+  - alertmanager.k8s.internal.egon.top
+  - ingest.k8s.internal.egon.top
+
+# dns 主机自身保持独立上游仓库（不依赖 Nexus，避免 DNS 未就绪或 Nexus 维护时无法恢复解析与软件源）。
+repo_client_enabled: false
+
+# 正式开启内网 NTP 服务端，仅向 VM 私网 172.22.92.0/24 提供时间同步。
+ntp_server_serve_clients: true
+ntp_server_allow_cidrs:
+  - 172.22.92.0/24
+
+# 通过 host_firewall 统一声明并保留服务端口，确保重跑 base.yml 不会清除 DNS/NTP 放行规则。
+host_firewall_role_rich_rules:
+  - 'rule family="ipv4" source address="172.22.92.0/24" port port="53" protocol="udp" accept'
+  - 'rule family="ipv4" source address="172.22.92.0/24" port port="53" protocol="tcp" accept'
+  - 'rule family="ipv4" source address="10.77.21.0/24" port port="53" protocol="udp" accept'
+  - 'rule family="ipv4" source address="10.77.21.0/24" port port="53" protocol="tcp" accept'
+  - 'rule family="ipv4" source address="172.22.92.0/24" port port="123" protocol="udp" accept'
+
+# 第 12 步受控本机 BIND 统计，由 alloy_host 托管统计配置文件。
+dns_server_statistics_enabled: true

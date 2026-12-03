@@ -1,0 +1,174 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: stage12-self-heal
+  namespace: observability
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: stage12-self-heal-state
+  namespace: observability
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: stage12-self-heal-state
+  namespace: observability
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [stage12-self-heal-state]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: stage12-self-heal-state
+  namespace: observability
+subjects:
+  - kind: ServiceAccount
+    name: stage12-self-heal
+    namespace: observability
+roleRef:
+  kind: Role
+  name: stage12-self-heal-state
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stage12-self-heal-evicted-pods
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: stage12-self-heal-evicted-pods
+  namespace: baseline-test
+subjects:
+  - kind: ServiceAccount
+    name: stage12-self-heal
+    namespace: observability
+roleRef:
+  kind: ClusterRole
+  name: stage12-self-heal-evicted-pods
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: stage12-self-heal-evicted-pods
+  namespace: baseline-prod
+subjects:
+  - kind: ServiceAccount
+    name: stage12-self-heal
+    namespace: observability
+roleRef:
+  kind: ClusterRole
+  name: stage12-self-heal-evicted-pods
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: stage12-self-heal-evicted-pods
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        resources: [pods]
+        operations: [DELETE]
+  matchConditions:
+    - name: only-stage12-executor
+      expression: request.userInfo.username == 'system:serviceaccount:observability:stage12-self-heal'
+  validations:
+    - expression: >-
+        request.namespace in ['baseline-test', 'baseline-prod'] && oldObject != null &&
+        oldObject.status.phase == 'Failed' && has(oldObject.status.reason) && oldObject.status.reason == 'Evicted'
+      message: Stage 12 can delete only terminal Evicted Demo Pods
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: stage12-self-heal-evicted-pods
+spec:
+  policyName: stage12-self-heal-evicted-pods
+  validationActions: [Deny, Audit]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: stage12-self-heal
+  namespace: observability
+spec:
+  selector:
+    observability.egon.top/component: self-heal
+  ports:
+    - name: https
+      port: 8443
+      targetPort: https
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stage12-self-heal
+  namespace: observability
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      observability.egon.top/component: self-heal
+  template:
+    metadata:
+      labels:
+        observability.egon.top/component: self-heal
+    spec:
+      serviceAccountName: stage12-self-heal
+      imagePullSecrets: [{name: stage12-harbor-pull}]
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: [infra01, infra02, worker01, worker02]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: executor
+          image: harbor.k8s.internal.egon.top/stage12-observability/python-webhook:3.14.10-slim-trixie@sha256:080b4f1282edb604b21e61dfca35d1d215ed6cd1c17de27ccfc34e6fadc4ee49
+          command: [python, -B, -u, /app/webhook.py]
+          env: [{name: COOLDOWN_SECONDS, value: "600"}]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 25m, memory: 32Mi}
+            limits: {cpu: 150m, memory: 96Mi}
+          ports: [{name: https, containerPort: 8443}]
+          readinessProbe: {tcpSocket: {port: https}, periodSeconds: 5}
+          livenessProbe: {tcpSocket: {port: https}, periodSeconds: 10}
+          volumeMounts:
+            - {name: code, mountPath: /app, readOnly: true}
+            - {name: auth, mountPath: /run/stage12/auth, readOnly: true}
+            - {name: tls, mountPath: /run/stage12/tls, readOnly: true}
+            - {name: ca, mountPath: /run/stage12/ca, readOnly: true}
+            - {name: node-cleanup, mountPath: /run/stage12/node-cleanup, readOnly: true}
+      volumes:
+        - {name: code, configMap: {name: stage12-self-heal-code}}
+        - {name: auth, secret: {secretName: stage12-self-heal-auth}}
+        - {name: tls, secret: {secretName: stage12-self-heal-tls}}
+        - {name: ca, configMap: {name: stage12-internal-ca}}
+        - {name: node-cleanup, secret: {secretName: stage12-node-cleanup-auth, optional: true}}

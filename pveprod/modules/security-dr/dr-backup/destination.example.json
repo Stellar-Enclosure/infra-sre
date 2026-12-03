@@ -1,0 +1,7 @@
+{
+  "endpoint": "https://s3.svc.internal.egon.top",
+  "bucket": "cnpl-13-dr-backup",
+  "region": "us-east-1",
+  "ca_file": "/home/ops/.cnpl-pki/root/ca.crt",
+  "credentials_file": "/home/ops/.cnpl-secrets/stage13-rgw/cnpl-13-dr-backup.json"
+}

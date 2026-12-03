@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+[[ $(hostname -s) == admin && $(id -un) == ops && $# == 1 && $1 == apply ]]
+[[ $(sudo -n ceph fsid) == 15168de2-e8b0-11f1-ad19-bc2411da042e ]]
+[[ $(sudo -n ceph health) == HEALTH_OK ]]
+ca="$HOME/.cnpl-pki/root/ca.crt"
+client="$HOME/.cnpl-secrets/stage12-platform-metrics/client"
+source=../cluster-alloy/metrics-relay.py
+[[ -f $source && $(stat -c '%a' "$client/tls.key") == 600 ]]
+tunnel=
+trap '[[ -z $tunnel ]] || kill "$tunnel" 2>/dev/null || true' EXIT
+for suffix in 106 107 108; do
+    ip="172.22.92.$suffix"
+    ssh -i "$HOME/.ssh/cnpl_pve9_deploy" -o BatchMode=yes -o StrictHostKeyChecking=yes "ops@$ip" '
+       set -eu
+       [[ $(getenforce) == Enforcing && $(systemctl is-active firewalld) == active ]]
+       path=/usr/local/libexec/cnpl-stage12-metrics/metrics-relay.py
+       [[ -f $path && $(sudo -n stat -c %U "$path") == root ]]
+       sudo -n install -o root -g root -m 0644 /dev/stdin "$path"
+       sudo -n restorecon "$path"
+       sudo -n systemctl restart cnpl-stage12-metrics
+       sudo -n systemctl is-active cnpl-stage12-metrics' <"$source"
+    port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+    ssh -n -N -L "127.0.0.1:$port:$ip:19442" -o ExitOnForwardFailure=yes \
+      -i "$HOME/.ssh/cnpl_pve9_deploy" -o BatchMode=yes -o StrictHostKeyChecking=yes "ops@$ip" &
+    tunnel=$!
+    success=0
+    for attempt in {1..8}; do
+        if curl --fail --silent --show-error --max-time 8 --cacert "$ca" \
+          --connect-to "$ip:19442:127.0.0.1:$port" \
+          --cert "$client/tls.crt" --key "$client/tls.key" "https://$ip:19442/metrics/9926" |
+          awk '/^ceph_osd_/ {n++} END {if(n==0)exit 1; print "Authenticated OSD perf-counter samples", n}'; then success=1; break; fi
+        sleep 1
+    done
+    [[ $success == 1 ]]
+    if curl --fail --silent --max-time 3 --cacert "$ca" --connect-to "$ip:19442:127.0.0.1:$port" \
+      "https://$ip:19442/metrics/9926" >/dev/null 2>&1; then
+        printf 'Unauthenticated Ceph metrics relay request unexpectedly passed\n' >&2
+        exit 1
+    fi
+    if [[ $suffix != 108 ]]; then
+        curl --fail --silent --show-error --max-time 8 --cacert "$ca" --cert "$client/tls.crt" \
+          --key "$client/tls.key" --connect-to "$ip:19442:127.0.0.1:$port" "https://$ip:19442/metrics/9283" |
+          awk '/^cnpl_ceph_mgr_active / {print "Manager '"$ip"' active",$2}'
+    fi
+    kill "$tunnel"
+    wait "$tunnel" || true
+    tunnel=
+    [[ $(sudo -n ceph health) == HEALTH_OK ]]
+done

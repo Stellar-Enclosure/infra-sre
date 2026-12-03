@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "$0")"
+export KUBECONFIG="$HOME/.kube/pveprod-07-04.conf"
+
+kube() { kubectl --request-timeout=20s "$@"; }
+apply() { kube apply --server-side --field-manager=cnpl-stage12-self-heal "$@"; }
+[[ $(hostname -s) == admin && $(id -un) == ops ]]
+[[ $(kube get namespace kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]]
+[[ $(kube get namespace observability -o jsonpath='{.metadata.labels.app\.kubernetes\.io/part-of}') == pveprod-stage12 ]]
+[[ ${1:-} == apply || ${1:-} == check ]]
+
+if [[ $1 == check ]]; then
+    apply --dry-run=server -f executor.yaml -f network.yaml -o name
+    python3 -B -c 'import ast; from pathlib import Path; ast.parse(Path("webhook.py").read_text())'
+    exit
+fi
+
+private="$HOME/.cnpl-secrets/stage12-self-heal"
+mkdir -p -m 0700 "$private"
+[[ ! -L $private && $(stat -c '%u:%a' "$private") == "$(id -u):700" ]]
+scratch=$(mktemp -d "$private/staging.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+host=stage12-self-heal.observability.svc.cluster.local
+ca="$HOME/.cnpl-pki/root/ca.crt"
+if [[ ! -f "$private/tls.crt" ]] || ! openssl x509 -in "$private/tls.crt" -checkend 1209600 -noout; then
+    openssl req -new -newkey rsa:2048 -nodes -keyout "$scratch/tls.key" \
+        -out "$scratch/leaf.csr" -subj "/CN=$host" >/dev/null 2>&1
+    printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:%s\n' "$host" >"$scratch/extensions"
+    openssl x509 -req -in "$scratch/leaf.csr" -CA "$ca" -CAkey "${ca%.crt}.key" \
+        -set_serial "0x$(openssl rand -hex 16)" -days 180 -extfile "$scratch/extensions" -out "$scratch/tls.crt"
+    install -m 0600 "$scratch/tls.key" "$private/tls.key"
+    install -m 0600 "$scratch/tls.crt" "$private/tls.crt"
+fi
+openssl verify -CAfile "$ca" -purpose sslserver -verify_hostname "$host" "$private/tls.crt"
+diff -q <(openssl x509 -in "$private/tls.crt" -pubkey -noout) <(openssl pkey -in "$private/tls.key" -pubout)
+if [[ ! -e "$private/token" && ! -L "$private/token" ]]; then
+    openssl rand -hex 32 >"$scratch/token"
+    ln "$scratch/token" "$private/token"
+fi
+[[ ! -L "$private/token" && $(stat -c '%u:%a' "$private/token") == "$(id -u):600" ]]
+kube -n observability create secret generic stage12-self-heal-auth --from-file="token=$private/token" \
+    --dry-run=client -o json | apply -f - -o name
+kube -n observability create secret tls stage12-self-heal-tls --cert="$private/tls.crt" --key="$private/tls.key" \
+    --dry-run=client -o json | apply -f - -o name
+kube -n observability create configmap stage12-self-heal-code --from-file=webhook.py --dry-run=client -o json |
+    apply -f - -o name
+fingerprint=$({ sha256sum webhook.py; kube -n observability get secret stage12-self-heal-auth stage12-self-heal-tls \
+    -o jsonpath='{.items[*].metadata.resourceVersion}'; } | sha256sum | cut -d ' ' -f1)
+python3 - "$fingerprint" >"$scratch/executor.yaml" <<'PY'
+import sys
+import yaml
+
+with open("executor.yaml") as f:
+    documents = list(yaml.safe_load_all(f))
+deployment, = [doc for doc in documents if doc["kind"] == "Deployment"]
+annotations = deployment["spec"]["template"]["metadata"].setdefault("annotations", {})
+annotations["observability.egon.top/revision"] = sys.argv[1]
+yaml.safe_dump_all(documents, sys.stdout, sort_keys=False)
+PY
+apply -f "$scratch/executor.yaml" -f network.yaml -o name
+kube -n observability rollout status deploy/stage12-self-heal --timeout=120s

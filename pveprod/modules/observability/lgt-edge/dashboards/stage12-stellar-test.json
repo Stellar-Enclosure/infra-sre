@@ -1,0 +1,900 @@
+{
+  "id": null,
+  "uid": "stage12-stellar-test",
+  "title": "Stellar-Enclosure Test",
+  "description": "pveprod 星垣测试环境服务、依赖与链路观测。",
+  "tags": [
+    "stage12",
+    "stellar-enclosure",
+    "test"
+  ],
+  "editable": false,
+  "schemaVersion": 39,
+  "version": 3,
+  "refresh": "30s",
+  "timezone": "browser",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "templating": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 100,
+      "title": "服务与 HTTP",
+      "type": "row",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 1,
+      "title": "Java 采集可用率",
+      "description": "每个应用可达的 Actuator 采集目标占比。目标缺失时保留无样本。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 1
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "expr": "avg by (namespace, app) (up{job=\"stellar-enclosure-test\",namespace=~\"stellar-(platform|system|permission|apps)-test\"})",
+          "refId": "A",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{app}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "title": "测试 Pod Ready 占比",
+      "description": "按命名空间汇总 ReplicaSet 管理的后端和 SPA Pod，迁移 Job 单独告警。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 1
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "expr": "avg by (namespace) (max by (namespace,pod,uid) (kube_pod_status_ready{job=\"kube-state-metrics\",namespace=~\"stellar-(platform|system|permission|apps|web)-test\",condition=\"true\"}) and on(namespace,pod,uid) max by (namespace,pod,uid) (kube_pod_owner{job=\"kube-state-metrics\",namespace=~\"stellar-(platform|system|permission|apps|web)-test\",owner_kind=\"ReplicaSet\",owner_is_controller=\"true\"}))",
+          "refId": "A",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{namespace}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "title": "Java HTTP 请求率",
+      "description": "按应用聚合 Actuator 之外的业务请求。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 9
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "expr": "sum by (namespace, app) (rate(http_server_requests_seconds_count{job=\"stellar-enclosure-test\",namespace=~\"stellar-(platform|system|permission|apps)-test\",uri!~\"/actuator.*\"}[5m]))",
+          "refId": "A",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{app}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "title": "Java HTTP 5xx",
+      "description": "业务请求 5xx 比例，真实零流量窗口保留无样本。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 9
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "expr": "((sum by (namespace, app) (rate(http_server_requests_seconds_count{job=\"stellar-enclosure-test\",namespace=~\"stellar-(platform|system|permission|apps)-test\",uri!~\"/actuator.*\",status=~\"5..\"}[5m]))) or on (namespace, app) (0 * (sum by (namespace, app) (rate(http_server_requests_seconds_count{job=\"stellar-enclosure-test\",namespace=~\"stellar-(platform|system|permission|apps)-test\",uri!~\"/actuator.*\"}[5m]))))) / on (namespace, app) ((sum by (namespace, app) (rate(http_server_requests_seconds_count{job=\"stellar-enclosure-test\",namespace=~\"stellar-(platform|system|permission|apps)-test\",uri!~\"/actuator.*\"}[5m]))) > 0)",
+          "refId": "A",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{app}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.02
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "title": "Java HTTP P99",
+      "description": "优先采用 Micrometer HTTP 直方图；缺失时使用完整采样 Tempo HTTP SERVER Span 的秒级时延直方图。仅匹配九个在线服务并与测试 up 目标关联；不混入 RPC、客户端 Span 或 Actuator。无请求时保留无数据，不填充虚假延迟。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 9
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "expr": "(histogram_quantile(0.99, sum by (namespace, app, le) (rate(http_server_requests_seconds_bucket{job=\"stellar-enclosure-test\",namespace=~\"stellar-(platform|system|permission|apps)-test\",uri!~\"/actuator.*\"}[5m]))) or on (namespace, app) (histogram_quantile(0.99, sum by (service, le) (rate(traces_spanmetrics_latency_bucket{source=\"tempo\",span_kind=\"SPAN_KIND_SERVER\",span_name=~\"http .*\",span_name!~\".*actuator.*\",service=~\"stellar-enclosure-tianshu-admin|tianquan-shoubing-admin|tianquan-jianshen-admin|stellar-enclosure-yuheng-admin|stellar-enclosure-model-access-service|stellar-enclosure-mcp-access-service|stellar-enclosure-yaoguang-admin|tianji-agent-server|tianji-process-server\"}[5m]))) * on (service) group_left (namespace, app) (\n label_replace(max by (namespace, app) (up{job=\"stellar-enclosure-test\",app=\"tianshu-admin\"}), \"service\", \"stellar-enclosure-tianshu-admin\", \"app\", \".+\")\n or label_replace(max by (namespace, app) (up{job=\"stellar-enclosure-test\",app=\"tianquan-shoubing\"}), \"service\", \"tianquan-shoubing-admin\", \"app\", \".+\")\n or label_replace(max by (namespace, app) (up{job=\"stellar-enclosure-test\",app=\"tianquan-jianshen\"}), \"service\", \"tianquan-jianshen-admin\", \"app\", \".+\")\n or label_replace(max by (namespace, app) (up{job=\"stellar-enclosure-test\",app=\"yuheng-admin\"}), \"service\", \"stellar-enclosure-yuheng-admin\", \"app\", \".+\")\n or label_replace(max by (namespace, app) (up{job=\"stellar-enclosure-test\",app=\"model-access-service\"}), \"service\", \"stellar-enclosure-model-access-service\", \"app\", \".+\")\n or label_replace(max by (namespace, app) (up{job=\"stellar-enclosure-test\",app=\"mcp-access-service\"}), \"service\", \"stellar-enclosure-mcp-access-service\", \"app\", \".+\")\n or label_replace(max by (namespace, app) (up{job=\"stellar-enclosure-test\",app=\"yaoguang\"}), \"service\", \"stellar-enclosure-yaoguang-admin\", \"app\", \".+\")\n or label_replace(max by (namespace, app) (up{job=\"stellar-enclosure-test\",app=\"tianji-agent-api\"}), \"service\", \"tianji-agent-server\", \"app\", \".+\")\n or label_replace(max by (namespace, app) (up{job=\"stellar-enclosure-test\",app=\"tianji-process-api\"}), \"service\", \"tianji-process-server\", \"app\", \".+\")\n)))",
+          "refId": "A",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{app}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 101,
+      "title": "JVM 与数据库连接",
+      "type": "row",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 17
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 6,
+      "title": "JVM 老年代占比",
+      "description": "按 Java Pod 比较老年代已用与最大字节；85% 为告警线。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 18
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "expr": "sum by (app, pod) (jvm_memory_used_bytes{job=\"stellar-enclosure-test\",namespace=~\"stellar-(platform|system|permission|apps)-test\",area=\"heap\",id=~\"(?i).*(old|tenured).*\"}) / (sum by (app, pod) (jvm_memory_max_bytes{job=\"stellar-enclosure-test\",namespace=~\"stellar-(platform|system|permission|apps)-test\",area=\"heap\",id=~\"(?i).*(old|tenured).*\"}) > 0)",
+          "refId": "A",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{pod}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.85
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "title": "JVM GC 暂停",
+      "description": "每秒 GC 暂停时间之和。按应用显示各进程度量总量。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 18
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "expr": "sum by (app) (rate(jvm_gc_pause_seconds_sum{job=\"stellar-enclosure-test\",namespace=~\"stellar-(platform|system|permission|apps)-test\"}[5m]))",
+          "refId": "A",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{app}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "title": "JVM 活动线程",
+      "description": "按 Pod 显示活动线程数。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 18
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "expr": "max by (app,pod) (jvm_threads_live_threads{job=\"stellar-enclosure-test\",namespace=~\"stellar-(platform|system|permission|apps)-test\"})",
+          "refId": "A",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{pod}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "title": "HikariCP 连接占比",
+      "description": "每个 Pod 与连接池的活跃连接数相对于最大池容量。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 26
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "expr": "max by (app,pod,pool) (hikaricp_connections_active{job=\"stellar-enclosure-test\",namespace=~\"stellar-(platform|system|permission|apps)-test\"}) / (max by (app,pod,pool) (hikaricp_connections_max{job=\"stellar-enclosure-test\",namespace=~\"stellar-(platform|system|permission|apps)-test\"}) > 0)",
+          "refId": "A",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{pod}} / {{pool}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 10,
+      "title": "HikariCP 等待线程",
+      "description": "同一 Pod 和连接池持续等待 2 分钟时触发告警。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 26
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "expr": "max by (app,pod,pool) (hikaricp_connections_pending{job=\"stellar-enclosure-test\",namespace=~\"stellar-(platform|system|permission|apps)-test\"})",
+          "refId": "A",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{pod}} / {{pool}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "title": "pg-test 连接占比",
+      "description": "CNPG 专用只读采集的主库连接数相对于 max_connections。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 26
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "expr": "cnpl_pg_connections_ratio{namespace=\"data-test\",cnpg_cluster=\"pg-test\"}",
+          "refId": "A",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{cnpg_cluster}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.85
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 102,
+      "title": "Redis 与 RabbitMQ",
+      "type": "row",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 34
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 12,
+      "title": "redis-test 可达与集群状态",
+      "description": "1 表示测试 Redis 观察器可达或集群健康。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 35
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "expr": "redis_up{job=\"redis\",namespace=\"data-test\"}",
+          "refId": "A",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "可达"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "expr": "redis_cluster_state{job=\"redis\",namespace=\"data-test\"}",
+          "refId": "B",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "集群状态"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 13,
+      "title": "stellar-test RabbitMQ 采集可用率",
+      "description": "仅按星垣测试 vhost 专用采集任务查看分节点状态。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 35
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "expr": "up{job=\"rabbitmq-stellar-test\",namespace=\"data-test\"}",
+          "refId": "A",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{instance}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 103,
+      "title": "调用拓扑与日志",
+      "type": "row",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 43
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 15,
+      "title": "Tempo Service Graph",
+      "description": "真实 CLIENT/SERVER Span 配对产生的调用边；含明确标记的 stellar-observability-probe 原生认证拒绝反例。成功 USER 业务链路留待人工验收。",
+      "type": "nodeGraph",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "gridPos": {
+        "h": 11,
+        "w": 24,
+        "x": 0,
+        "y": 44
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "expr": "label_join(sum by (client, server) (increase(traces_service_graph_request_total{source=\"tempo\",connection_type!=\"virtual_node\",client=~\"stellar-observability-probe|(stellar-enclosure-)?(tianshu|tianquan-jianshen|tianquan-shoubing|yuheng|yaoguang|tianji|model-access|mcp-access).*\",server=~\"(stellar-enclosure-)?(tianshu|tianquan-jianshen|tianquan-shoubing|yuheng|yaoguang|tianji|model-access|mcp-access).*\"}[$__range])) > 0, \"id\", \" → \", \"client\", \"server\")",
+          "refId": "edges",
+          "format": "table",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {},
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {},
+            "renameByName": {
+              "client": "source",
+              "server": "target",
+              "Value": "mainstat"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "title": "Loki 错误日志",
+      "description": "仅星垣测试命名空间的结构化 ERROR/FATAL 日志。展开日志中的 TraceID 跳转 Tempo。",
+      "type": "logs",
+      "datasource": {
+        "type": "loki",
+        "uid": "stage12-loki"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 55
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "stage12-loki"
+          },
+          "editorMode": "code",
+          "queryType": "range",
+          "expr": "{namespace=~\"stellar-(platform|system|permission|apps|web)-test\"} | json | __error__=\"\" | level=~\"(?i)error|fatal\""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending"
+      }
+    }
+  ]
+}

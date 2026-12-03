@@ -1,0 +1,34 @@
+---
+base_timezone: Asia/Shanghai
+base_packages:
+  - openssh-server
+  - openssh-clients
+  - sudo
+  - python3
+  - qemu-guest-agent
+  - chrony
+  - firewalld
+  - ca-certificates
+  - curl
+  - tar
+  - rsync
+  - rsyslog
+  - jq
+  - vim-enhanced
+  - bash-completion
+  - bind-utils
+  - iputils
+base_services:
+  - sshd
+  - qemu-guest-agent
+  - chronyd
+  - firewalld
+  - rsyslog
+base_journald_storage: persistent
+base_journald_system_max_use: 512M
+base_journald_system_keep_free: 1G
+base_journald_max_retention: 14day
+base_sshd_client_alive_count_max: 2
+base_sshd_extra_lines: []
+cnpl_root_password_hash: ""
+cnpl_force_root_password: false

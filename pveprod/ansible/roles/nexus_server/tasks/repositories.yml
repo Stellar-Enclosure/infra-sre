@@ -1,0 +1,54 @@
+---
+- name: 读取控制端受控 Nexus 管理员凭据（若未显式传入）
+  ansible.builtin.slurp:
+    src: /home/ops/.cnpl-secrets/nexus-admin.password
+  delegate_to: localhost
+  become: false
+  register: nexus_server_admin_pw_file
+  no_log: true
+  when: nexus_server_admin_password | default('') | length == 0
+
+- name: 读取控制端受控 Nexus 只读凭据（若未显式传入）
+  ansible.builtin.slurp:
+    src: /home/ops/.cnpl-secrets/nexus-reader.password
+  delegate_to: localhost
+  become: false
+  register: nexus_server_reader_pw_file
+  no_log: true
+  when: nexus_server_reader_password | default('') | length == 0
+
+- name: 读取控制端受控 Nexus 发布凭据（若未显式传入）
+  ansible.builtin.slurp:
+    src: /home/ops/.cnpl-secrets/nexus-publisher.password
+  delegate_to: localhost
+  become: false
+  register: nexus_server_publisher_pw_file
+  no_log: true
+  when: nexus_server_publisher_password | default('') | length == 0
+
+- name: 幂等初始化 Nexus 管理员口令、EULA、匿名关闭、仓库与最小权限账号
+  ansible.builtin.script: configure_nexus.py
+  args:
+    executable: python3
+  environment:
+    CNPL_NEXUS_ADMIN_PASSWORD: >-
+      {{
+        nexus_server_admin_password
+        if (nexus_server_admin_password | default('') | length > 0)
+        else ((nexus_server_admin_pw_file.content | b64decode) | trim)
+      }}
+    CNPL_NEXUS_READER_PASSWORD: >-
+      {{
+        nexus_server_reader_password
+        if (nexus_server_reader_password | default('') | length > 0)
+        else ((nexus_server_reader_pw_file.content | b64decode) | trim)
+      }}
+    CNPL_NEXUS_PUBLISHER_PASSWORD: >-
+      {{
+        nexus_server_publisher_password
+        if (nexus_server_publisher_password | default('') | length > 0)
+        else ((nexus_server_publisher_pw_file.content | b64decode) | trim)
+      }}
+  register: nexus_server_api_config
+  changed_when: "(nexus_server_api_config.stdout | from_json).changed | bool"
+  no_log: true

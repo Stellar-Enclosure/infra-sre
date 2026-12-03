@@ -1,0 +1,438 @@
+#!/usr/bin/env python3
+"""Manage six loopback PostgreSQL forwards through the management VPN."""
+
+import argparse
+import base64
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import shlex
+import signal
+import socket
+import subprocess
+import sys
+import time
+import uuid
+
+SCRIPT = Path(__file__).resolve()
+STATE = Path.home() / ".local/state/cnpl/pveprod-10/pg-tunnel"
+CA = Path.home() / ".local/share/cnpl/pveprod-10/internal-root-ca.crt"
+KUBECONFIG = "/home/ops/.kube/pveprod-07-04.conf"
+CLUSTER_UID = "d0273516-a649-4372-8292-01e7b69f9b79"
+VPN = "ProdPVE92 L2TP"
+ADMIN = "172.22.92.15"
+ENDPOINTS = [
+    ("pg-test-rw", "data-test", 15432),
+    ("pg-test-ro", "data-test", 15433),
+    ("pg-platform-rw", "data-prod", 25432),
+    ("pg-platform-ro", "data-prod", 25433),
+    ("pg-app-rw", "data-prod", 35432),
+    ("pg-app-ro", "data-prod", 35433),
+]
+
+# Run one kubectl port-forward per client. A failed stream closes its entire
+# kubectl forward, so sharing one process would disconnect other SQL sessions.
+REMOTE = r'''
+import asyncio, json, re, signal, sys
+
+namespace, service, port, config, cluster_uid = sys.argv[1:]
+kubectl = ("kubectl", "--kubeconfig", config)
+selected = None
+sessions = set()
+
+async def stop_process(process):
+    if process.returncode is None:
+        try:
+            process.terminate()
+        except ProcessLookupError:
+            pass
+        try:
+            await asyncio.wait_for(process.wait(), 3)
+        except asyncio.TimeoutError:
+            process.kill()
+            await process.wait()
+
+async def get(*args):
+    process = await asyncio.create_subprocess_exec(
+        *kubectl, "--request-timeout=8s", "get", *args, "-o", "json",
+        stdout=asyncio.subprocess.PIPE)
+    try:
+        data, _ = await process.communicate()
+        if process.returncode:
+            raise ValueError("kubectl get failed")
+        return json.loads(data)
+    finally:
+        await stop_process(process)
+
+async def track_target():
+    global selected
+    while True:
+        try:
+            if service.endswith("-ro"):
+                relay = await get("-n", namespace, "deployment", f"{service}-tunnel")
+                selector = relay["spec"]["selector"]["matchLabels"]
+            else:
+                svc = await get("-n", namespace, "svc", service)
+                selector = svc["spec"]["selector"]
+            labels = ",".join(f"{key}={value}" for key, value in sorted(selector.items()))
+            pods = (await get("-n", namespace, "pods", "-l", labels))["items"]
+            eligible = sorted(p["metadata"]["name"] for p in pods
+                if not p["metadata"].get("deletionTimestamp") and any(
+                    c["type"] == "Ready" and c["status"] == "True" for c in p["status"].get("conditions", [])))
+            target = selected if selected in eligible else next(iter(eligible), None)
+        except (KeyError, ValueError, OSError):
+            target = None
+        if target != selected:
+            selected = target
+            for task in sessions:
+                if not task.cancelling():
+                    task.cancel()
+            state = f"ready {target}" if target else "waiting"
+            print(f"STATE {state}", flush=True)
+        await asyncio.sleep(5)
+
+async def copy(reader, writer):
+    while data := await reader.read(65536):
+        writer.write(data)
+        await writer.drain()
+    writer.write_eof()
+
+async def relay(reader, writer):
+    task = asyncio.current_task()
+    target = selected
+    sessions.add(task)
+    process = upstream = None
+    transfers = []
+    try:
+        if not target:
+            return
+        process = await asyncio.create_subprocess_exec(
+            *kubectl, "-n", namespace, "port-forward", "--address=127.0.0.1",
+            f"pod/{target}", ":5432", stdout=asyncio.subprocess.PIPE)
+        line = await asyncio.wait_for(process.stdout.readline(), 12)
+        address = re.fullmatch(rb"Forwarding from 127\.0\.0\.1:(\d+) -> 5432\s*", line)
+        if not address:
+            raise OSError(f"kubectl port-forward did not listen for {target}")
+        remote_reader, upstream = await asyncio.open_connection("127.0.0.1", int(address[1]))
+        transfers = [asyncio.create_task(copy(reader, upstream)),
+                     asyncio.create_task(copy(remote_reader, writer))]
+        await asyncio.gather(*transfers)
+    except (OSError, asyncio.TimeoutError) as exc:
+        print(f"{service}: {exc}", file=sys.stderr, flush=True)
+    finally:
+        for transfer in transfers:
+            transfer.cancel()
+        writer.close()
+        if upstream is not None:
+            upstream.close()
+        if process is not None:
+            await stop_process(process)
+        await asyncio.gather(*transfers, return_exceptions=True)
+        sessions.discard(task)
+
+async def main():
+    if (await get("ns", "kube-system"))["metadata"]["uid"] != cluster_uid:
+        raise SystemExit("The admin kubeconfig refers to a different cluster.")
+    server = await asyncio.start_server(relay, "127.0.0.1", int(port))
+    loop = asyncio.get_running_loop()
+    stopped = asyncio.Event()
+    loop.add_reader(sys.stdin.fileno(), stopped.set)
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        loop.add_signal_handler(signum, stopped.set)
+    tracker = asyncio.create_task(track_target())
+    try:
+        await stopped.wait()
+    finally:
+        loop.remove_reader(sys.stdin.fileno())
+        server.close()
+        pending = (*sessions, tracker)
+        for task in pending:
+            if not task.cancelling():
+                task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        await server.wait_closed()
+
+asyncio.run(main())
+'''
+
+
+def vpn_interface():
+    status = subprocess.check_output(["/usr/sbin/scutil", "--nc", "status", VPN],
+                                     text=True, timeout=3)
+    if status.splitlines()[:1] == ["Connected"]:
+        for line in status.splitlines():
+            key, unused, value = line.partition(":")
+            if key.strip() == "InterfaceName" and value.strip().startswith("ppp"):
+                return value.strip()
+    raise OSError(f"Connect the macOS VPN {VPN!r} first.")
+
+
+def ssh_args(identity):
+    return ["ssh", "-F", "/dev/null", "-B", vpn_interface(), "-T",
+            "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+            "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=6",
+            "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-i", identity]
+
+
+def remote(args, command, timeout=25):
+    return subprocess.check_output([*args, f"ops@{ADMIN}", command], text=True, timeout=timeout)
+
+
+def process_alive(state):
+    return supervisor_identity(state) == "current"
+
+
+def supervisor_identity(state):
+    if not isinstance(state, dict):
+        return None
+    pid, instance = state.get("pid"), state.get("instance")
+    if type(pid) is not int or pid < 1 or not isinstance(instance, str) or not re.fullmatch(r"[0-9a-f]{32}", instance):
+        return None
+    try:
+        command = subprocess.check_output(["ps", "-ww", "-p", str(pid), "-o", "command="], text=True, timeout=5)
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 1 and not error.output:
+            return None
+        raise SystemExit("Cannot inspect the recorded PostgreSQL tunnel PID.") from None
+    except (OSError, subprocess.TimeoutExpired):
+        raise SystemExit("Cannot inspect the recorded PostgreSQL tunnel PID.") from None
+    # Match the supervisor invocation and its exact instance token. ps may
+    # leave paths containing spaces unquoted, so splitting it as shell is unsafe.
+    prefix, marker, tail = command.strip().partition(f" _serve --instance {instance}")
+    if not marker or (tail and not tail[0].isspace()):
+        return None
+    if prefix.endswith((f" {SCRIPT}", f" {shlex.quote(str(SCRIPT))}")):
+        return "current"
+    if re.search(r"""[ \t]["']?/[^\r\n]*/10-storage-and-data/pg-tunnel["']?$""", prefix):
+        return "legacy"
+    return None
+
+
+def supervisor_lock_held():
+    try:
+        with (STATE / "supervisor.lock").open("rb") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+    except FileNotFoundError:
+        pass
+    return False
+
+
+def inspect_supervisor(state):
+    identity = supervisor_identity(state)
+    if identity is None and supervisor_lock_held():
+        raise SystemExit("The PostgreSQL tunnel supervisor lock is active, but its process could not be identified. Check its status before retrying.")
+    return identity
+
+
+def require_current_supervisor(identity):
+    if identity == "legacy":
+        raise SystemExit("The pre-migration PostgreSQL tunnel supervisor is still running. Stop it with pg-tunnel down from the original checkout before switching to ops/pg-tunnel.py.")
+
+
+def read_state():
+    try:
+        return json.loads((STATE / "state.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def write_state(state):
+    temporary = STATE / "state.tmp"
+    temporary.write_text(json.dumps(state, indent=2) + "\n")
+    temporary.replace(STATE / "state.json")
+
+
+def show(state):
+    print(f"CA {CA}")
+    for name, namespace, port in ENDPOINTS:
+        detail = state.get("endpoints", {}).get(name, {})
+        print(f"{name:15} 127.0.0.1:{port}  {detail.get('state', 'stopped'):7} "
+              f"{detail.get('pod', '-')}  {name}.{namespace}.svc.cluster.local")
+
+
+def show_status():
+    state = read_state()
+    identity = inspect_supervisor(state)
+    if identity == "legacy":
+        print("Legacy PostgreSQL tunnel supervisor is running. Stop it with pg-tunnel down from the original checkout before switching.")
+    show(state if identity else {})
+
+
+def serve(args):
+    with (STATE / "supervisor.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        run_supervisor(args)
+
+
+def run_supervisor(args):
+    stopping = False
+    def stop(*unused):
+        nonlocal stopping
+        stopping = True
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    children = {}
+    buffers = {}
+    multiplex = selectors.DefaultSelector()
+    state = {"pid": os.getpid(), "instance": args.instance, "mode": "vpn", "endpoints": {}}
+    encoded = base64.b64encode(REMOTE.encode()).decode()
+    launcher = f"import base64;exec(base64.b64decode({encoded!r}))"
+    try:
+        while not stopping:
+            ssh = None
+            needs_ssh = True
+            for index, (name, namespace, port) in enumerate(ENDPOINTS):
+                child = children.get(name)
+                if child is not None and child.poll() is not None:
+                    multiplex.unregister(child.stdout)
+                    child.stdout.close()
+                    child.stdin.close()
+                    del children[name]
+                    buffers.pop(name, None)
+                    state["endpoints"][name] = {"state": "retrying"}
+                if name not in children:
+                    if needs_ssh:
+                        needs_ssh = False
+                        try:
+                            ssh = ssh_args(args.identity)
+                        except (OSError, subprocess.SubprocessError):
+                            pass
+                    if ssh is None:
+                        state["endpoints"][name] = {"state": "waiting-vpn"}
+                        continue
+                    command = shlex.join(["python3", "-u", "-c", launcher,
+                                          namespace, name, str(args.remote_ports[index]), KUBECONFIG, CLUSTER_UID])
+                    child = subprocess.Popen([*ssh, "-o", "ExitOnForwardFailure=yes", "-L",
+                        f"127.0.0.1:{port}:127.0.0.1:{args.remote_ports[index]}",
+                        f"ops@{ADMIN}", command], stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE, stderr=sys.stderr, bufsize=0)
+                    children[name] = child
+                    buffers[name] = b""
+                    multiplex.register(child.stdout, selectors.EVENT_READ, name)
+                    state["endpoints"][name] = {"state": "waiting"}
+            for key, unused in multiplex.select(timeout=1):
+                buffers[key.data] += os.read(key.fileobj.fileno(), 65536)
+                while b"\n" in buffers[key.data]:
+                    raw, buffers[key.data] = buffers[key.data].split(b"\n", 1)
+                    parts = raw.decode().split()
+                    if len(parts) >= 2 and parts[0] == "STATE":
+                        state["endpoints"][key.data] = {
+                            "state": parts[1], "pod": parts[2] if len(parts) > 2 else "-"}
+            write_state(state)
+            time.sleep(.5)
+    finally:
+        for child in children.values():
+            child.stdin.close()
+            child.terminate()
+        for child in children.values():
+            try:
+                child.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+        state["endpoints"] = {}
+        state["stopped"] = True
+        write_state(state)
+
+
+def start(args):
+    current = read_state()
+    identity = inspect_supervisor(current)
+    require_current_supervisor(identity)
+    if identity == "current":
+        if current.get("mode") != "vpn":
+            raise SystemExit("An older supervisor is running. Run 'pg-tunnel down' before 'pg-tunnel up'.")
+        show(current)
+        return
+    for name, unused, port in ENDPOINTS:
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                listener.bind(("127.0.0.1", port))
+                listener.listen()
+            except OSError:
+                raise SystemExit(f"Local port {port} for {name} is occupied.")
+    try:
+        ssh = ssh_args(args.identity)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise SystemExit(str(exc)) from exc
+    try:
+        uid = remote(ssh, shlex.join(["kubectl", "--kubeconfig", KUBECONFIG,
+                     "get", "namespace", "kube-system", "-o", "jsonpath={.metadata.uid}"]))
+    except (subprocess.SubprocessError, OSError):
+        raise SystemExit("Cannot reach registered admin over the macOS VPN with verified SSH host keys.")
+    if uid != CLUSTER_UID:
+        raise SystemExit("The admin kubeconfig refers to a different cluster.")
+    ca_command = shlex.join(["kubectl", "--kubeconfig", KUBECONFIG, "-n", "data-test", "get",
+                            "secret", "internal-ca", "-o", "jsonpath={.data.ca\\.crt}"])
+    certificate = base64.b64decode(remote(ssh, ca_command), validate=True)
+    if b"-----BEGIN CERTIFICATE-----" not in certificate or b"PRIVATE KEY" in certificate:
+        raise SystemExit("Internal CA response is invalid.")
+    CA.parent.mkdir(parents=True, exist_ok=True)
+    CA.write_bytes(certificate)
+    ports_program = "import socket,json; ss=[socket.socket() for _ in range(6)]; " \
+                    "[s.bind(('127.0.0.1',0)) for s in ss]; print(json.dumps([s.getsockname()[1] for s in ss]))"
+    ports = json.loads(remote(ssh, shlex.join(["python3", "-c", ports_program])))
+    instance = uuid.uuid4().hex
+    with (STATE / "supervisor.log").open("a") as log:
+        child = subprocess.Popen([sys.executable, str(SCRIPT), "_serve", "--instance", instance,
+                                  "--identity", args.identity,
+                                  "--remote-ports", *map(str, ports)], stdin=subprocess.DEVNULL,
+                                 stdout=log, stderr=log, start_new_session=True)
+    deadline = time.monotonic() + 65
+    while time.monotonic() < deadline and child.poll() is None:
+        state = read_state()
+        if state.get("instance") == instance and all(
+            state.get("endpoints", {}).get(name, {}).get("state") == "ready" for name, unused, port in ENDPOINTS
+        ):
+            show(state)
+            return
+        time.sleep(.5)
+    child.terminate()
+    try:
+        child.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        child.kill()
+    raise SystemExit(f"Forward startup failed. See {STATE / 'supervisor.log'}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("up", "down", "status", "_serve"))
+    parser.add_argument("--identity", default=str(Path.home() / ".ssh/id_ed25519_prodpve92"))
+    parser.add_argument("--instance", help=argparse.SUPPRESS)
+    parser.add_argument("--remote-ports", type=int, nargs=6, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    os.umask(0o077)
+    STATE.mkdir(parents=True, exist_ok=True)
+    if args.action == "_serve":
+        serve(args)
+        return
+    with (STATE / "command.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.action == "up":
+            start(args)
+        elif args.action == "status":
+            show_status()
+        else:
+            state = read_state()
+            identity = inspect_supervisor(state)
+            require_current_supervisor(identity)
+            if identity == "current":
+                os.kill(state["pid"], signal.SIGTERM)
+                deadline = time.monotonic() + 20
+                while process_alive(state) and time.monotonic() < deadline:
+                    time.sleep(.2)
+                if process_alive(state):
+                    raise SystemExit("Supervisor cleanup is still running. Check status before retrying.")
+            show({})
+
+
+if __name__ == "__main__":
+    main()

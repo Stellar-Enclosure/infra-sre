@@ -1,0 +1,21 @@
+# name	source relative to Harbor	linux/amd64 manifest digest
+alertmanager	proxy-quay/prometheus/alertmanager:v0.35.1	sha256:9c6c44a21180ab1aad3e3dd94a868ff0ac1870304414593d14bca5066eecf77d
+alloy	proxy-dockerhub/grafana/alloy:v1.22.0	sha256:f520f92be9ec37af83df426692d578411f039b0663e0456812c8f39015af8f8f
+alloy-config-reloader	proxy-quay/prometheus-operator/prometheus-config-reloader:v0.94.2	sha256:e825978c71333cc8e140400506da8fa4972c7087f62805b378a1b93259924fdb
+curl	proxy-dockerhub/curlimages/curl:8.23.0	sha256:3b8fde20978e330b401837f24b871ebe2c8d14ff7f07b87990bcd832588a1a75
+grafana	proxy-dockerhub/grafana/grafana:13.3.2-distroless	sha256:33640e4ccbdf7f5eb00d0cae23c509113c0ab0ea2a5c358ef2c5b87a795f0286
+grafana-image-renderer	proxy-dockerhub/grafana/grafana-image-renderer:v5.12.12	sha256:ec64fccb9c4d30da782d63abc94714df02ae03637ab73a8eec7c7ff56229cd0c
+grafana-test	proxy-dockerhub/bats/bats:1.14.0	sha256:89937522414867f16858f25197f4220b306b81699a82ad5062ccdeb3be214882
+harbor-exporter	stage12-observability/harbor-exporter:v2.15.5	sha256:8f220ec6a6985d2febbf1b8a3ea4b01fe8f4e2819e8e8dae8f3daef9935d2270
+kube-state-metrics	proxy-k8s/kube-state-metrics/kube-state-metrics:v2.20.0	sha256:01171220c7c059afc85034ffe687bfe7249e41c0cc46fbe9a5128503ceee3016
+loki	proxy-dockerhub/grafana/loki:3.7.10	sha256:6d789ab9a603ee4429d0fdc4d11512bf2423e8a8c5fc898a9e5aa2d8471ce459
+loki-rule-sidecar	proxy-dockerhub/kiwigrid/k8s-sidecar:2.14.3	sha256:84df4f4f53bedc59e72f594f58047a1f98f8aebc4326533f0c7170b2748e6840
+metrics-server	proxy-k8s/metrics-server/metrics-server:v0.9.0	sha256:25d291fde59974547bac6f07fa9d6cf6f5bedd1f19d60c893311c5e741e0a42f
+nginx-unprivileged	stage11-platform/nginx-unprivileged:1.30.8-alpine	sha256:1e31c2253d7f0ff6f02ebc801a2c9d9b7dc5ecb8046816d59e25dc822e9cf0f7
+node-problem-detector	proxy-k8s/node-problem-detector/node-problem-detector:v0.8.19	sha256:b51baa63a0301722e134e31e6de52f78568c81746bb5d313df25cbdf79fadd7b
+prometheus	proxy-quay/prometheus/prometheus:v3.16.0	sha256:89c1a644817e9ad70fa2af76c84898e327c1de7063735f962e8313b1e28672c3
+prometheus-config-reloader	proxy-quay/prometheus-operator/prometheus-config-reloader:v0.95.2	sha256:b4adf5166416c4d8bd2c77dc12a5402f47e7a5daa27e08a3bcdf1191e94f1a23
+prometheus-pve-exporter	proxy-ghcr/prometheus-pve/prometheus-pve-exporter:3.10.1	sha256:1eb52bc60b998d4660fed6f178ebd1f276c4a098d1778e0cc25ff01c23bea0dc
+python-webhook	proxy-ecr/docker/library/python:3.14.10-slim-trixie	sha256:080b4f1282edb604b21e61dfca35d1d215ed6cd1c17de27ccfc34e6fadc4ee49
+redis-exporter	proxy-ghcr/oliver006/redis_exporter:v1.93.0	sha256:eb2b1e93b654fc21bf508e45ec3d17ca55d22db66c6b826750cecc92c0c21e42
+tempo	proxy-dockerhub/grafana/tempo:3.1.1	sha256:24ded48437b982348fdb52d6353d6e0a6ea519e57b0517d6065d419112d4032c

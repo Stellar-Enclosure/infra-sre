@@ -1,0 +1,126 @@
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: stage12-budget
+  namespace: observability
+spec:
+  hard:
+    requests.cpu: "6"
+    requests.memory: 6Gi
+    limits.cpu: "16"
+    limits.memory: 12Gi
+    requests.storage: 16Gi
+    ceph-rbd.storageclass.storage.k8s.io/requests.storage: 16Gi
+    persistentvolumeclaims: "5"
+    pods: "40"
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: stage12-default-deny
+  namespace: observability
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: stage12-infrastructure
+  namespace: observability
+specs:
+  - endpointSelector:
+      matchExpressions:
+        - key: observability.egon.top/component
+          operator: Exists
+        - key: observability.egon.top/component
+          operator: NotIn
+          values: [alertmanager]
+    egress:
+      - toEndpoints:
+          - matchLabels:
+              k8s:io.kubernetes.pod.namespace: kube-system
+              k8s:k8s-app: kube-dns
+        toPorts:
+          - ports:
+              - { port: "53", protocol: ANY }
+  - endpointSelector:
+      matchLabels:
+        observability.egon.top/component: alertmanager
+    egress:
+      - toEndpoints:
+          - matchLabels:
+              k8s:io.kubernetes.pod.namespace: kube-system
+              k8s:k8s-app: kube-dns
+        toPorts:
+          - ports:
+              - { port: "53", protocol: ANY }
+            rules:
+              dns:
+                - matchName: api.telegram.org
+                - matchPattern: "*.observability.svc.cluster.local"
+                - matchPattern: "*.observability.svc"
+                - matchPattern: "*.observability"
+      - toFQDNs:
+          - matchName: api.telegram.org
+        toPorts:
+          - ports:
+              - { port: "443", protocol: TCP }
+  - endpointSelector:
+      matchExpressions:
+        - key: observability.egon.top/component
+          operator: In
+          values: [loki, tempo]
+    egress:
+      - toNodes:
+          - matchLabels:
+              kubernetes.io/hostname: storage02
+        toPorts:
+          - ports:
+              - { port: "443", protocol: TCP }
+  - endpointSelector:
+      matchExpressions:
+        - key: observability.egon.top/component
+          operator: In
+          values: [alloy-cluster, kube-state-metrics, metrics-server, self-heal]
+    egress:
+      - toEntities: [kube-apiserver]
+        toPorts:
+          - ports:
+              - { port: "443", protocol: TCP }
+              - { port: "6443", protocol: TCP }
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: stage12-metrics-server
+  namespace: observability
+spec:
+  endpointSelector:
+    matchLabels:
+      observability.egon.top/component: metrics-server
+  ingress:
+    - fromNodes:
+        - matchExpressions:
+            - key: node-role.kubernetes.io/control-plane
+              operator: Exists
+      toPorts:
+        - ports:
+            - { port: "10250", protocol: TCP }
+    - fromEntities: [kube-apiserver, host]
+      toPorts:
+        - ports:
+            - { port: "10250", protocol: TCP }
+  egress:
+    - toNodes:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values: [cp01, cp02, cp03, infra01, infra02, storage01, storage02, storage03, worker01, worker02]
+      toPorts:
+        - ports:
+            - { port: "10250", protocol: TCP }
+    - toEntities: [host]
+      toPorts:
+        - ports:
+            - { port: "10250", protocol: TCP }

@@ -1,0 +1,213 @@
+---
+# verify.yml: 只读核验配置、服务、身份、时间/解析与角色组合，不修改任何配置。
+- name: 只读核验基础初始化与客户端状态
+  hosts: all
+  gather_facts: true
+  become: true
+  tasks:
+    - name: 核对 Cloud-Init 状态（JSON 结构化核验与窄范围豁免）
+      ansible.builtin.script: "{{ playbook_dir }}/../scripts/check-cloudinit.py"
+      args:
+        executable: python3
+      changed_when: false
+
+    - name: 核对 x86-64-v3 支持
+      ansible.builtin.shell: /lib64/ld-linux-x86-64.so.2 --help | grep -q 'x86-64-v3 (supported, searched)'
+      changed_when: false
+
+    - name: 读取 machine-id 与 SSH 主机公钥指纹
+      ansible.builtin.shell: |
+        set -euo pipefail
+        echo "machine_id=$(cat /etc/machine-id)"
+        echo "ssh_ed25519=$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub)"
+      register: verify_identity
+      changed_when: false
+
+    - name: 核对 SELinux 为 Enforcing
+      ansible.builtin.command: getenforce
+      register: verify_selinux
+      changed_when: false
+      failed_when: verify_selinux.stdout | trim != 'Enforcing'
+
+    - name: 核对基础服务运行状态
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+      register: verify_svc
+      loop: "{{ base_services }}"
+      failed_when: verify_svc.status.ActiveState != 'active' or verify_svc.status.UnitFileState != 'enabled'
+
+    - name: 核对时区设置
+      ansible.builtin.command: timedatectl show -p Timezone --value
+      register: verify_tz
+      changed_when: false
+      failed_when: verify_tz.stdout | trim != base_timezone
+
+    - name: 核对 chrony 同步状态与选定上游
+      ansible.builtin.shell: |
+        set -euo pipefail
+        chronyc waitsync 10 0 0 3 >/dev/null
+        chronyc tracking
+        chronyc sources -n
+      register: verify_chrony
+      changed_when: false
+
+    - name: 断言 chrony 已选定可用上游
+      ansible.builtin.assert:
+        that:
+          - "verify_chrony.stdout is search('(?m)^\\^\\*')"
+        fail_msg: "chrony 未同步:\n{{ verify_chrony.stdout }}"
+        quiet: true
+
+    - name: 核对非 DNS 服务端解析器与域名解析
+      when: "('dns_servers' not in group_names) or (dns_client_allow_on_server | bool)"
+      block:
+        - name: 读取 /etc/resolv.conf nameserver
+          ansible.builtin.shell: awk '/^nameserver/ {print $2}' /etc/resolv.conf
+          register: verify_resolv
+          changed_when: false
+
+        - name: 断言 nameserver 与声明一致
+          ansible.builtin.assert:
+            that:
+              - verify_resolv.stdout_lines == dns_client_servers
+            fail_msg: "resolv.conf={{ verify_resolv.stdout_lines }} expected={{ dns_client_servers }}"
+            quiet: true
+
+        - name: 核对系统解析器可解析外部/目标域名
+          ansible.builtin.command: "getent ahostsv4 {{ item }}"
+          loop: "{{ dns_client_verify_domains }}"
+          changed_when: false
+
+    - name: 核对 DNF 仓库可用
+      ansible.builtin.command: dnf -q makecache --timer
+      changed_when: false
+
+    - name: 核对内部公开根 CA 已导入系统信任库
+      ansible.builtin.command: openssl x509 -in /etc/pki/ca-trust/source/anchors/cnpl-lab-root-ca.crt -noout -subject -fingerprint -sha256
+      register: verify_ca
+      changed_when: false
+
+    - name: 核对 firewalld 永久配置语法
+      ansible.builtin.command: firewall-cmd --check-config
+      changed_when: false
+
+    - name: 查询运行时与永久管理 SSH 富规则
+      ansible.builtin.command:
+        argv: "{{ item.argv }}"
+      loop:
+        - name: runtime_rich_rule
+          argv: ["firewall-cmd", "--zone={{ host_firewall_zone }}", "--query-rich-rule={{ host_firewall_ssh_rich_rule }}"]
+        - name: permanent_rich_rule
+          argv: ["firewall-cmd", "--permanent", "--zone={{ host_firewall_zone }}", "--query-rich-rule={{ host_firewall_ssh_rich_rule }}"]
+      register: verify_fw_rich
+      changed_when: false
+      failed_when: false
+
+    - name: 断言运行时与永久配置均存在预期 SSH 富规则
+      ansible.builtin.assert:
+        that:
+          - item.rc == 0
+        fail_msg: >-
+          主机 {{ inventory_hostname }} zone={{ host_firewall_zone }} 缺失 {{ item.item.name }}:
+          {{ host_firewall_ssh_rich_rule }} (rc={{ item.rc }}, stderr={{ item.stderr | default('') }})
+        quiet: true
+      loop: "{{ verify_fw_rich.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+    - name: 读取运行时与永久 ipset 成员
+      ansible.builtin.command:
+        argv: "{{ item.argv }}"
+      loop:
+        - name: runtime_ipset
+          argv: ["firewall-cmd", "--ipset={{ host_firewall_ssh_ipset_name }}", "--get-entries"]
+        - name: permanent_ipset
+          argv: ["firewall-cmd", "--permanent", "--ipset={{ host_firewall_ssh_ipset_name }}", "--get-entries"]
+      register: verify_fw_ipset
+      changed_when: false
+      failed_when: false
+
+    - name: 断言运行时与永久 ipset 成员均与主机声明一致
+      ansible.builtin.assert:
+        that:
+          - item.rc == 0
+          - (item.stdout_lines | map('trim') | reject('equalto', '') | sort) == (host_firewall_ssh_sources | sort)
+        fail_msg: >-
+          主机 {{ inventory_hostname }} zone={{ host_firewall_zone }} ipset={{ host_firewall_ssh_ipset_name }}
+          ({{ item.item.name }}) 成员不匹配: actual={{ item.stdout_lines }}, expected={{ host_firewall_ssh_sources | sort }}
+        quiet: true
+      loop: "{{ verify_fw_ipset.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+    - name: 读取运行时与永久 zone 详情及已放行服务
+      ansible.builtin.command:
+        argv: "{{ item.argv }}"
+      loop:
+        - name: runtime_services
+          argv: ["firewall-cmd", "--zone={{ host_firewall_zone }}", "--list-services"]
+        - name: permanent_services
+          argv: ["firewall-cmd", "--permanent", "--zone={{ host_firewall_zone }}", "--list-services"]
+        - name: runtime_all
+          argv: ["firewall-cmd", "--zone={{ host_firewall_zone }}", "--list-all"]
+        - name: permanent_all
+          argv: ["firewall-cmd", "--permanent", "--zone={{ host_firewall_zone }}", "--list-all"]
+      register: verify_fw_state
+      changed_when: false
+
+    - name: 断言默认 ssh 与 cockpit 服务在运行时及永久配置均已关闭且两者一致
+      vars:
+        runtime_norm: "{{ verify_fw_state.results[2].stdout_lines[1:] | reject('match', '^\\s*interfaces:') | sort }}"
+        permanent_norm: "{{ verify_fw_state.results[3].stdout_lines[1:] | reject('match', '^\\s*interfaces:') | sort }}"
+      ansible.builtin.assert:
+        that:
+          - "'ssh' not in (verify_fw_state.results[0].stdout.split())"
+          - "'cockpit' not in (verify_fw_state.results[0].stdout.split())"
+          - "'ssh' not in (verify_fw_state.results[1].stdout.split())"
+          - "'cockpit' not in (verify_fw_state.results[1].stdout.split())"
+          - runtime_norm == permanent_norm
+        fail_msg: >-
+          主机 {{ inventory_hostname }} zone={{ host_firewall_zone }} firewalld 状态异常或运行时与永久配置不一致:
+          runtime_services='{{ verify_fw_state.results[0].stdout }}',
+          permanent_services='{{ verify_fw_state.results[1].stdout }}',
+          runtime_norm={{ runtime_norm }},
+          permanent_norm={{ permanent_norm }}
+        quiet: true
+
+    - name: 核对基础包实际安装版本
+      ansible.builtin.command: "rpm -q {{ base_packages | join(' ') }}"
+      register: verify_rpms
+      changed_when: false
+
+    - name: 在 admin 核对控制端运行环境、模块加载与台账一致性
+      when: inventory_hostname == 'admin'
+      become: false
+      block:
+        - name: 只读核对控制端 Python 环境、集合模块加载与台账一致性
+          ansible.builtin.command: >-
+            /home/ops/.venvs/cnpl-ansible/bin/python {{ playbook_dir }}/../scripts/bootstrap-helper.py verify-env
+            --venv /home/ops/.venvs/cnpl-ansible
+            --collections {{ playbook_dir }}/../collections
+            --ansible-dir {{ playbook_dir }}/..
+          register: verify_controller_env
+          changed_when: false
+
+        - name: 核对控制端本地 ping 与提权执行
+          ansible.builtin.shell: |
+            set -euo pipefail
+            /home/ops/.venvs/cnpl-ansible/bin/ansible admin -m ping
+            /home/ops/.venvs/cnpl-ansible/bin/ansible admin -b -m command -a id
+          args:
+            chdir: "{{ playbook_dir }}/.."
+          changed_when: false
+
+    - name: 汇总核验结果
+      ansible.builtin.debug:
+        msg:
+          hostname: "{{ ansible_facts['hostname'] }}"
+          ipv4: "{{ ansible_facts['default_ipv4']['address'] }}"
+          selinux: "{{ verify_selinux.stdout | trim }}"
+          timezone: "{{ verify_tz.stdout | trim }}"
+          identity: "{{ verify_identity.stdout_lines }}"
+          rpms: "{{ verify_rpms.stdout_lines }}"
+          controller: "{{ verify_controller_env.stdout_lines | default([]) }}"

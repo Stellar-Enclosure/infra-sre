@@ -1,0 +1,2 @@
+# ops PATH tool	version	upstream release asset	release binary SHA-256	OCI binary layer digest	OCI binary SHA-256
+kubectl-argo-rollouts	v1.10.2	https://github.com/argoproj/argo-rollouts/releases/download/v1.10.2/kubectl-argo-rollouts-linux-amd64	355d62379d787a778f92903ce0b2fc1c1f4999d790d829370b6f1854a55f1cf9	sha256:a8561ba99ab9e08b8419805cdb9dc7595d7601c0b12bb61e2f4f9367162273ef	96596fb65a5a18c74fc72ea16e0789ac7b72996204ad258fea73a70776139064

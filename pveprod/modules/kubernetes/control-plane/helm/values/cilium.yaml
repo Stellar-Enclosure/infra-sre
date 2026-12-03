@@ -1,0 +1,101 @@
+kubeProxyReplacement: true
+k8sServiceHost: 172.22.92.100
+k8sServicePort: 6443
+ipam:
+  mode: kubernetes
+routingMode: tunnel
+tunnelProtocol: vxlan
+devices: ens18
+MTU: 1450
+ipv4:
+  enabled: true
+ipv6:
+  enabled: false
+enableIPv4Masquerade: true
+enableIPv6Masquerade: false
+socketLB:
+  enabled: true
+cgroup:
+  autoMount:
+    enabled: false
+  hostRoot: /sys/fs/cgroup
+nodePort:
+  addresses:
+    - 172.22.92.104/32
+    - 172.22.92.105/32
+bpf:
+  lbSourceRangeAllTypes: true
+gatewayAPI:
+  enabled: false
+l7Proxy: false
+envoy:
+  enabled: false
+image:
+  repository: harbor.k8s.internal.egon.top/bootstrap/pveprod-0704/cilium
+  digest: sha256:a54ced05354670afb7fecd075e91130dff5cca16518da7ff3d1ef093c5c2d0ae
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+operator:
+  replicas: 2
+  image:
+    repository: harbor.k8s.internal.egon.top/bootstrap/pveprod-0704/operator
+    genericDigest: sha256:3362404f43b6a01cf6e370fb637dac427b7b0259ff2629faa9e5b665121a3a76
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+hubble:
+  enabled: true
+  relay:
+    enabled: true
+    image:
+      repository: harbor.k8s.internal.egon.top/bootstrap/pveprod-0704/hubble-relay
+      digest: sha256:6ca44ab6d74e453313ac63d87aa4613b8e6472cd030100b2414be9e32a0c8590
+    nodeSelector:
+      node-role.kubernetes.io/infra: ""
+    resources:
+      requests:
+        cpu: 100m
+        memory: 64Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
+  ui:
+    enabled: true
+    baseUrl: /hubble/
+    nodeSelector:
+      node-role.kubernetes.io/infra: ""
+    updateStrategy:
+      type: RollingUpdate
+      rollingUpdate:
+        maxUnavailable: 0
+        maxSurge: 1
+    service:
+      type: ClusterIP
+    frontend:
+      image:
+        repository: harbor.k8s.internal.egon.top/bootstrap/pveprod-0704/hubble-ui
+        digest: sha256:baaa170c8c3012f84c3da2522a09d1e4c81dba3ec6e7aa9ef0825d6a83539b32
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 300m
+          memory: 128Mi
+    backend:
+      image:
+        repository: harbor.k8s.internal.egon.top/bootstrap/pveprod-0704/hubble-ui-backend
+        digest: sha256:3eff36c5d7adf4c2bf1f9057f1082378fa9aece426464c793406d575215143ca
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 300m
+          memory: 256Mi
+certgen:
+  image:
+    repository: harbor.k8s.internal.egon.top/bootstrap/pveprod-0704/certgen

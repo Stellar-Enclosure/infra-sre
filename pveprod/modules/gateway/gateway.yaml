@@ -1,0 +1,80 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cnpl-0801
+  labels:
+    app.kubernetes.io/part-of: cnpl-0801
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata:
+  name: cnpl-0801-management-source
+spec:
+  endpointSelector:
+    matchExpressions:
+      - {key: 'reserved:ingress', operator: Exists}
+  ingress:
+    - fromCIDRSet:
+        - {cidr: 172.22.92.15/32}
+        - {cidr: 10.77.21.0/24}
+    # Phase 09. Public Rancher terminates on PVE Nginx and re-encrypts to the VIP.
+    - fromCIDRSet:
+        - {cidr: 172.22.92.1/32}
+      toPorts:
+        - ports: [{port: "443", protocol: TCP}]
+  ingressDeny:
+    - fromEntities: [host, remote-node]
+---
+apiVersion: cilium.io/v2alpha1
+kind: CiliumGatewayClassConfig
+metadata:
+  name: cnpl-internal
+  namespace: cnpl-0801
+spec:
+  service:
+    type: LoadBalancer
+    externalTrafficPolicy: Cluster
+    allocateLoadBalancerNodePorts: false
+    loadBalancerSourceRanges:
+      - 172.22.92.15/32
+      - 10.77.21.0/24
+      - 172.22.92.1/32
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: cnpl-internal
+spec:
+  controllerName: io.cilium/gateway-controller
+  parametersRef:
+    group: cilium.io
+    kind: CiliumGatewayClassConfig
+    name: cnpl-internal
+    namespace: cnpl-0801
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: internal
+  namespace: cnpl-0801
+spec:
+  gatewayClassName: cnpl-internal
+  infrastructure:
+    annotations:
+      metallb.io/address-pool: prodpve92-business
+      metallb.io/loadBalancerIPs: 172.22.92.201
+  listeners:
+    - name: probe-http
+      hostname: gateway-08.k8s.internal.egon.top
+      protocol: HTTP
+      port: 80
+      allowedRoutes: {namespaces: {from: Same}}
+    - name: probe-https
+      hostname: gateway-08.k8s.internal.egon.top
+      protocol: HTTPS
+      port: 443
+      allowedRoutes: {namespaces: {from: Same}}
+      tls:
+        mode: Terminate
+        certificateRefs: [{name: gateway-tls}]

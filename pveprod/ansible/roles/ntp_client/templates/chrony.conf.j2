@@ -1,0 +1,12 @@
+# Managed by cnpl pveprod Ansible role: ntp_client
+{% for src in ntp_client_sources %}
+{{ src.type }} {{ src.address }} {{ src.options | default('iburst') }}
+{% endfor %}
+
+driftfile /var/lib/chrony/drift
+makestep 1.0 3
+rtcsync
+ntsdumpdir /var/lib/chrony
+leapsecmode slew
+leapseclist /usr/share/zoneinfo/leap-seconds.list
+logdir /var/log/chrony

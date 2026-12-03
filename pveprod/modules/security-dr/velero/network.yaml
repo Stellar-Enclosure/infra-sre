@@ -1,0 +1,27 @@
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: stage13-velero
+  namespace: velero
+spec:
+  endpointSelector:
+    matchExpressions:
+      - key: recovery.cnpl.egon.top/component
+        operator: In
+        values: [velero, retention]
+  egress:
+    - toEntities: [kube-apiserver]
+      toPorts:
+        - ports: [{port: '443', protocol: TCP}, {port: '6443', protocol: TCP}]
+    - toPorts:
+        - ports: [{port: '443', protocol: TCP}]
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: observability
+            observability.egon.top/component: alloy-cluster
+      toPorts:
+        - ports: [{port: '8085', protocol: TCP}, {port: '8080', protocol: TCP}]
+    - fromEntities: [host]
+      toPorts:
+        - ports: [{port: '8085', protocol: TCP}, {port: '8080', protocol: TCP}]

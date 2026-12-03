@@ -1,0 +1,125 @@
+image:
+  registry: harbor.k8s.internal.egon.top
+  repository: stage12-observability/grafana
+  tag: 13.3.2-distroless
+  sha: 33640e4ccbdf7f5eb00d0cae23c509113c0ab0ea2a5c358ef2c5b87a795f0286
+  pullSecrets: [stage12-harbor-pull]
+podLabels:
+  observability.egon.top/component: grafana
+automountServiceAccountToken: false
+rbac:
+  create: false
+testFramework:
+  enabled: false
+initChownData:
+  enabled: false
+deploymentStrategy:
+  type: Recreate
+resources:
+  requests:
+    cpu: 75m
+    memory: 192Mi
+  limits:
+    cpu: 500m
+    memory: 1Gi
+persistence:
+  enabled: true
+  existingClaim: stage12-grafana
+admin:
+  existingSecret: stage12-grafana-auth
+envValueFrom:
+  GF_RENDERING_RENDERER_TOKEN:
+    secretKeyRef:
+      name: stage12-grafana-renderer-auth
+      key: token
+grafana.ini:
+  server:
+    root_url: https://grafana.k8s.internal.egon.top/
+  analytics:
+    reporting_enabled: false
+    check_for_updates: false
+    check_for_plugin_updates: false
+  security:
+    cookie_secure: true
+    cookie_samesite: lax
+  users:
+    allow_sign_up: false
+  plugins:
+    preinstall_disabled: true
+  rendering:
+    server_url: http://grafana-image-renderer.observability.svc.cluster.local:8081/render
+    callback_url: http://grafana.observability.svc.cluster.local/
+    concurrent_render_request_limit: 1
+  log:
+    mode: console
+datasources:
+  stage12.yaml:
+    apiVersion: 1
+    prune: true
+    datasources:
+      - name: Prometheus
+        uid: stage12-prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus.observability.svc.cluster.local:9090
+        isDefault: true
+        editable: false
+        jsonData:
+          httpMethod: POST
+          timeInterval: 30s
+          exemplarTraceIdDestinations:
+            - name: trace_id
+              datasourceUid: stage12-tempo
+            - name: traceId
+              datasourceUid: stage12-tempo
+      - name: Loki
+        uid: stage12-loki
+        type: loki
+        access: proxy
+        url: http://loki.observability.svc.cluster.local:3100
+        editable: false
+        jsonData:
+          derivedFields:
+            - name: TraceID
+              datasourceUid: stage12-tempo
+              matcherRegex: '"trace(?:_id|Id)"\s*:\s*"([0-9a-f]{32})"'
+              url: '$${__value.raw}'
+      - name: Tempo
+        uid: stage12-tempo
+        type: tempo
+        access: proxy
+        url: http://tempo.observability.svc.cluster.local:3200
+        editable: false
+        jsonData:
+          tracesToLogsV2:
+            datasourceUid: stage12-loki
+            spanStartTimeShift: "-5m"
+            spanEndTimeShift: "5m"
+            customQuery: true
+            query: '{namespace=~"baseline-test|baseline-prod|stellar-(platform|system|permission|apps|web)-test"} | json | (trace_id=`$${__span.traceId}` or traceId=`$${__span.traceId}`)'
+          serviceMap:
+            datasourceUid: stage12-prometheus
+          nodeGraph:
+            enabled: true
+dashboardProviders:
+  dashboardproviders.yaml:
+    apiVersion: 1
+    providers:
+      - name: stage12
+        orgId: 1
+        folder: Platform
+        type: file
+        disableDeletion: false
+        editable: false
+        options:
+          path: /var/lib/grafana/dashboards/stage12
+dashboardsConfigMaps:
+  stage12: stage12-grafana-dashboards
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values: [infra01, infra02, worker01, worker02]

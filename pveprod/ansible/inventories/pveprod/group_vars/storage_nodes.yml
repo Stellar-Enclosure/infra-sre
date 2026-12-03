@@ -1,0 +1,42 @@
+---
+# 当前 VM 规格的原始 OSD 虚拟盘预期容量（GiB），供新建节点在 Ceph 初始化前核验。
+cnpl_osd_disk_expected_gib: 210
+
+# Storage 节点资源预留（8 vCPU / 24 GiB RAM）：为 Ceph MON/MGR/OSD/MDS 与后续文件网关留足主机预算。
+repo_client_ceph_enabled: true
+
+# 允许 admin 与三台 storage 节点自身经 SSH 编排 cephadm（仍保持 PermitRootLogin no）
+host_firewall_ssh_sources:
+  - 172.22.92.15/32
+  - 172.22.92.106/32
+  - 172.22.92.107/32
+  - 172.22.92.108/32
+
+# Ceph MON (3300/6789) 与 MGR/OSD/MDS (6800-7300) 仅向 K8s 节点与 admin 放行；
+# Ceph Dashboard (8443) 仅向 ProdPVE92 Nginx 反代与 admin 管理端放行。
+host_firewall_role_rich_rules:
+  - 'rule family="ipv4" source ipset="cnpl-k8s-nodes" port port="3300" protocol="tcp" accept'
+  - 'rule family="ipv4" source ipset="cnpl-k8s-nodes" port port="6789" protocol="tcp" accept'
+  - 'rule family="ipv4" source ipset="cnpl-k8s-nodes" port port="6800-7300" protocol="tcp" accept'
+  - 'rule family="ipv4" source address="172.22.92.15/32" port port="3300" protocol="tcp" accept'
+  - 'rule family="ipv4" source address="172.22.92.15/32" port port="6789" protocol="tcp" accept'
+  - 'rule family="ipv4" source address="172.22.92.15/32" port port="6800-7300" protocol="tcp" accept'
+  - 'rule family="ipv4" source address="172.22.92.1/32" port port="8443" protocol="tcp" accept'
+  - 'rule family="ipv4" source address="172.22.92.15/32" port port="8443" protocol="tcp" accept'
+
+k8s_node_role_name: storage
+
+k8s_node_system_reserved:
+  cpu: "1500m"
+  memory: "6144Mi"
+  ephemeral-storage: "4Gi"
+
+k8s_node_kube_reserved:
+  cpu: "300m"
+  memory: "512Mi"
+  ephemeral-storage: "2Gi"
+
+k8s_node_eviction_hard:
+  memory.available: "512Mi"
+  nodefs.available: "10%"
+  nodefs.inodesFree: "5%"

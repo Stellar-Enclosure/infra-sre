@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+export KUBECONFIG="$HOME/.kube/pveprod-07-04.conf"
+export PATH="$HOME/.local/bin:$PATH"
+
+[[ $(hostname -s) == admin && $(id -un) == ops ]]
+[[ $(kubectl get ns kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]]
+[[ $(kubectl get ns observability -o jsonpath='{.metadata.labels.app\.kubernetes\.io/part-of}') == pveprod-stage12 ]]
+[[ $(kubectl get --raw=/readyz) == ok ]]
+[[ $(sudo -n ceph fsid) == 15168de2-e8b0-11f1-ad19-bc2411da042e ]]
+
+kube=(kubectl --request-timeout=15s)
+cilium=(helm -n kube-system)
+ssh_args=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 -i "$HOME/.ssh/cnpl_pve9_deploy")
+state_dir="$HOME/.local/state/cnpl/pveprod-12-alloy-platform"
+secret_dir="$HOME/.cnpl-secrets/stage12-platform-metrics"
+data_boundary="$HOME/.local/state/cnpl/pveprod-11-automated/data-boundary.py"
+ca="$HOME/.cnpl-pki/root/ca.crt"
+chart="$HOME/.local/state/cnpl/pveprod-07-04/upstream/7eb4df1685297003e11b252d10acd1c61bebfcb04754cae513f873bebebc6d6a/cilium-1.20.5.tgz"
+mkdir -p -m 0700 "$state_dir" "$secret_dir"
+[[ $(stat -c %a "$secret_dir") == 700 && ! -L $secret_dir ]]
+exec 9>"$state_dir/lock"
+flock -n 9
+printf '%s  %s\n' 0c7592eb75179ecf46dd3ec22145916f0164c4401214ea15afb5b230b1d11a21 "$chart" | sha256sum --check --status
+[[ -f $data_boundary ]]
+
+health() {
+    [[ $("${kube[@]}" get --raw=/readyz) == ok ]] || return 1
+    [[ $(sudo -n ceph health) == HEALTH_OK ]] || return 1
+    "${kube[@]}" wait --for=condition=Ready nodes --all --timeout=20s >/dev/null || return 1
+    [[ $("${kube[@]}" -n kube-system get ds cilium -o jsonpath='{.status.numberReady}{"/"}{.status.desiredNumberScheduled}') == 10/10 ]] || return 1
+    [[ $("${kube[@]}" -n kube-system get cm cilium-config -o jsonpath='{.data.enable-node-selector-labels}') == true ]] || return 1
+    [[ $("${kube[@]}" -n cnpl-0801 get gateway internal -o jsonpath='{.status.addresses[0].value}') == 172.22.92.201 ]] || return 1
+    for host in dashboard.k8s.internal.egon.top hubble.k8s.internal.egon.top; do
+        curl --fail --silent --show-error --max-time 7 --cacert "$ca" --output /dev/null "https://$host/" || return 1
+    done
+}
+
+previous_revision() {
+    "${cilium[@]}" history cilium -o json | jq -er 'last | select(.status == "deployed" and .chart == "cilium-1.20.5") | .revision'
+}
+
+preview_cilium() {
+    revision=$(previous_revision)
+    "${cilium[@]}" get values cilium -o json >"$state_dir/cilium-values-$revision.json"
+    values="$state_dir/cilium-values-$revision.json"
+    helm lint "$chart" --kube-version v1.35.10 -f "$values" -f cilium-metrics.yaml
+    "${cilium[@]}" template cilium "$chart" -f "$values" -f cilium-metrics.yaml >"$state_dir/cilium-candidate-$revision.yaml"
+    python3 - "$state_dir/cilium-candidate-$revision.yaml" <<'PY'
+import sys
+import yaml
+docs = [doc for doc in yaml.safe_load_all(open(sys.argv[1])) if doc and "kind" in doc]
+cm = next(doc for doc in docs if doc["kind"] == "ConfigMap" and doc["metadata"]["name"] == "cilium-config")
+config = cm["data"]
+assert config["enable-node-selector-labels"] == "true", "Storage node identities would change"
+assert config["enable-gateway-api"] == "true", "Gateway would become disabled"
+assert config["enable-hubble"] == "true" and config["hubble-disable-tls"] == "false", "Hubble transport would change"
+assert config["prometheus-serve-addr"] == ":9962", "Agent metrics port differs"
+assert config["hubble-metrics-server"] == ":9965", "Hubble metrics port differs"
+ds = next(doc for doc in docs if doc["kind"] == "DaemonSet" and doc["metadata"]["name"] == "cilium")
+assert ds["spec"]["updateStrategy"]["rollingUpdate"]["maxUnavailable"] == 1
+assert all("@sha256:" in c["image"] and ".internal.egon.top/" in c["image"]
+           for c in ds["spec"]["template"]["spec"]["containers"] + ds["spec"]["template"]["spec"]["initContainers"])
+print("Locked Cilium render: Gateway, node selector and Hubble TLS preserved; metrics 9962/9965; maxUnavailable=1")
+PY
+}
+
+issue_leaf() {
+    local path=$1 name=$2 mode=$3 ip=${4:-}
+    local tmp
+    mkdir -p -m 0700 "$path"
+    [[ ! -L $path && $(stat -c %a "$path") == 700 ]]
+    if [[ -f $path/tls.crt && -f $path/tls.key ]] && openssl x509 -checkend 604800 -noout -in "$path/tls.crt" >/dev/null; then
+        :
+    else
+        tmp=$(mktemp -d "$path/staging.XXXXXXXX")
+        openssl req -new -newkey rsa:2048 -nodes -subj "/CN=$name" -keyout "$tmp/tls.key" -out "$tmp/req.csr" >/dev/null 2>&1
+        {
+            printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=%sAuth\n' "$mode"
+            if [[ $mode == server ]]; then printf 'subjectAltName=DNS:%s,IP:%s\n' "$name" "$ip"; fi
+        } >"$tmp/ext"
+        openssl x509 -req -in "$tmp/req.csr" -CA "$ca" -CAkey "${ca%.crt}.key" \
+          -set_serial "0x$(openssl rand -hex 16)" -days 90 -extfile "$tmp/ext" -out "$tmp/tls.crt" >/dev/null
+        install -m 0600 "$tmp/tls.crt" "$tmp/tls.key" "$path/"
+        rm -rf -- "$tmp"
+    fi
+    [[ $(stat -c %a "$path/tls.key") == 600 && ! -L $path/tls.key ]]
+    if [[ $mode == server ]]; then
+        openssl verify -CAfile "$ca" -purpose sslserver -verify_ip "$ip" "$path/tls.crt"
+    else
+        openssl verify -CAfile "$ca" -purpose sslclient "$path/tls.crt"
+        [[ $(openssl x509 -in "$path/tls.crt" -noout -subject -nameopt RFC2253) == "subject=CN=$name" ]]
+    fi
+    diff -q <(openssl x509 -in "$path/tls.crt" -pubkey -noout) <(openssl pkey -in "$path/tls.key" -pubout)
+}
+
+deploy_relays() {
+    local signer="$secret_dir/client" tmp
+    local pod_cidr
+    issue_leaf "$signer" stage12-alloy-cluster-metrics client
+    "${kube[@]}" -n observability create secret tls stage12-metrics-relay-client \
+      --cert="$signer/tls.crt" --key="$signer/tls.key" --dry-run=client -o json |
+      "${kube[@]}" apply --server-side --field-manager=cnpl-stage12-alloy -f - -o name
+    while read -r node ip; do
+        issue_leaf "$secret_dir/$node" "stage12-metrics-$node.svc.internal.egon.top" server "$ip"
+        tmp=$(mktemp -d)
+        install -m 0600 "$ca" "$tmp/ca.crt"
+        install -m 0600 "$secret_dir/$node/tls.crt" "$secret_dir/$node/tls.key" "$tmp/"
+        install -m 0644 metrics-relay.py install-metrics-relay "$tmp/"
+        pod_cidr=
+        if [[ $node == infra0[12] ]]; then
+            pod_cidr=$("${kube[@]}" get node "$node" -o jsonpath='{.spec.podCIDR}')
+            [[ $pod_cidr =~ ^10\.244\.[0-9]+\.0/24$ ]]
+            [[ $pod_cidr == $("${kube[@]}" get ciliumnode "$node" -o jsonpath='{.spec.ipam.podCIDRs[0]}') ]]
+        fi
+        if ! tar -C "$tmp" -cf - ca.crt tls.crt tls.key metrics-relay.py install-metrics-relay |
+          ssh "${ssh_args[@]}" "ops@$ip" \
+          "set -eu; d=\$(mktemp -d); trap 'rm -rf -- \"\$d\"' EXIT; tar -C \"\$d\" -xf -; \
+           sudo -n bash \"\$d/install-metrics-relay\" '$node' '$ip' '$pod_cidr'"; then
+            rm -rf -- "$tmp"
+            return 1
+        fi
+        rm -rf -- "$tmp"
+    done < <(python3 -B -c 'import render; print(*(f"{node} {ip}" for node, ip in render.ALL_NODES.items()), sep="\n")')
+}
+
+verify_node_metrics() {
+    local node
+    for node in 172.22.92.101 172.22.92.102 172.22.92.103; do
+        ssh "${ssh_args[@]}" "ops@$node" \
+          'set -eu -o pipefail; curl -fsS --max-time 6 http://127.0.0.1:2381/metrics | awk "/^etcd_server_has_leader / {ok=1} END {exit !ok}"' || return 1
+    done
+    for node in 172.22.92.101 172.22.92.104 172.22.92.109; do
+        ssh "${ssh_args[@]}" "ops@$node" \
+          'set -eu; for port in 9962 9965; do curl -fsS --max-time 6 "http://127.0.0.1:$port/metrics" -o /dev/null; done' || return 1
+    done
+}
+
+verify_ceph() {
+    local node status attempt
+    # The active mgr initially reloads its Python module set during enable/disable.
+    # Sample both its service advertisement and the actual body before accepting.
+    for attempt in {1..12}; do
+        if [[ $(sudo -n ceph health) == HEALTH_OK ]] &&
+           sudo -n ceph mgr services -f json | jq -e '.prometheus | type == "string"' >/dev/null; then
+            for node in 172.22.92.106 172.22.92.107 172.22.92.108; do
+                status=$(ssh "${ssh_args[@]}" "ops@$node" \
+                  'curl --silent --max-time 4 --output /dev/null --write-out "%{http_code}" http://127.0.0.1:9283/metrics' || true)
+                if [[ $status == 200 ]]; then
+                    printf 'Ceph active mgr Prometheus endpoint %s HTTP 200\n' "$node"
+                    return 0
+                fi
+            done
+        fi
+        sleep 4
+    done
+    printf 'Ceph mgr Prometheus module did not reach its readiness contract\n' >&2
+    return 1
+}
+
+deploy_platform() {
+    health
+    preview_cilium
+    snapshot=$(mktemp -d "$state_dir/run.XXXXXXXX")
+    python3 "$data_boundary" >"$snapshot/before.json"
+    deploy_relays
+    local restore_cilium=0
+    if ! "${kube[@]}" -n kube-system get cm cilium-config -o json | jq -e '.data["prometheus-serve-addr"] == ":9962" and .data["hubble-metrics-server"] == ":9965"' >/dev/null; then
+        [[ $(previous_revision) == "$revision" ]]
+        "${cilium[@]}" upgrade cilium "$chart" --no-hooks --rollback-on-failure --timeout=8m \
+          -f "$values" -f cilium-metrics.yaml
+        restore_cilium=1
+    fi
+    if ! "${kube[@]}" -n kube-system rollout status ds/cilium --timeout=5m ||
+       ! "${kube[@]}" -n kube-system rollout status deploy/hubble-relay --timeout=2m ||
+       ! health ||
+       ! verify_node_metrics ||
+       ! python3 "$data_boundary" >"$snapshot/after-cilium.json" ||
+       ! cmp -s "$snapshot/before.json" "$snapshot/after-cilium.json"; then
+        if (( restore_cilium )); then "${cilium[@]}" rollback cilium "$revision" --no-hooks --wait --timeout=8m; fi
+        return 1
+    fi
+    printf 'Cilium metrics and its Stage 10/Gateway gates passed.\n'
+    local enabled=0
+    if ! sudo -n ceph mgr module ls -f json | jq -e '.enabled_modules | index("prometheus") != null' >/dev/null; then
+        sudo -n ceph mgr module enable prometheus
+        enabled=1
+    fi
+    if ! verify_ceph || ! health ||
+       ! python3 "$data_boundary" >"$snapshot/after.json" || ! cmp -s "$snapshot/before.json" "$snapshot/after.json"; then
+        if (( enabled )); then sudo -n ceph mgr module disable prometheus; fi
+        return 1
+    fi
+    sha256sum "$snapshot/before.json" "$snapshot/after.json"
+    "${cilium[@]}" history cilium -o json | jq -r 'last | [.revision,.chart,.status] | @tsv'
+    printf 'Platform metrics enabled. Apply `stage cluster --platform` to activate the authenticated target set.\n'
+}
+
+case "${1:-}" in
+    preview) health; preview_cilium ;;
+    apply) [[ ${2:-} == --confirmed-wave3 ]]; deploy_platform ;;
+    *) printf 'Usage: %s {preview | apply --confirmed-wave3}\n' "$0" >&2; exit 2 ;;
+esac

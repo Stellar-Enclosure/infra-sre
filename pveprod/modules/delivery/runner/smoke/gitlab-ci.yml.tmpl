@@ -1,0 +1,71 @@
+workflow:
+  rules:
+    - if: '$CI_COMMIT_BRANCH'
+stages: [verify, build]
+
+maven-cold:
+  stage: verify
+  image: ${STAGE11_MAVEN}
+  tags: [stage11-release]
+  rules:
+    - if: '$CI_COMMIT_REF_PROTECTED == "true"'
+  script:
+    - |
+      set -eu
+      mkdir -p "$HOME"
+      keytool -importcert -noprompt -alias cnpl -file /etc/cnpl/ca.crt \
+        -keystore "$HOME/nexus.p12" -storetype PKCS12 -storepass changeit >/dev/null
+      export MAVEN_OPTS="-Djavax.net.ssl.trustStore=$HOME/nexus.p12 -Djavax.net.ssl.trustStorePassword=changeit"
+      mvn --batch-mode --settings maven-settings.xml "-Dmaven.repo.local=$HOME/m2" \
+        org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get \
+        -Dartifact=org.slf4j:slf4j-api:2.0.16
+      test -s "$HOME/m2/org/slf4j/slf4j-api/2.0.16/slf4j-api-2.0.16.jar"
+
+npm-cold:
+  stage: verify
+  image: ${STAGE11_NODE}
+  tags: [stage11-release]
+  rules:
+    - if: '$CI_COMMIT_REF_PROTECTED == "true"'
+  script:
+    - |
+      set -eu
+      mkdir -p "$HOME"
+      . pveprod/ci/dependencies.sh
+      export NPM_CONFIG_CAFILE=/etc/cnpl/ca.crt NODE_EXTRA_CA_CERTS=/etc/cnpl/ca.crt
+      export NPM_CONFIG_CACHE="$HOME/npm-cache"
+      npm pack is-number@7.0.0 --loglevel http
+      test -s is-number-7.0.0.tgz
+
+unprotected-vars:
+  stage: verify
+  image: ${STAGE11_CI_TOOLS}
+  tags: [stage11-unprotected-smoke]
+  rules:
+    - if: '$CI_COMMIT_REF_PROTECTED == "false"'
+  script:
+    - |
+      set -eu
+      test "$CI_COMMIT_REF_PROTECTED" = false
+      for name in CNPL_NEXUS_PASSWORD HARBOR_USERNAME HARBOR_PASSWORD STAGE11_PROTECTED_SENTINEL; do
+        if printenv "$name" >/dev/null; then
+          echo "unexpected protected variable present: $name" >&2
+          exit 1
+        fi
+      done
+      test ! -e /var/run/secrets/kubernetes.io/serviceaccount/token
+      printf '%s\n' 'protected values are absent on this unprotected ref'
+
+buildkit-rootless:
+  stage: build
+  image:
+    name: ${STAGE11_BUILDKIT}
+    entrypoint: [""]
+  tags: [stage11-release]
+  rules:
+    - if: '$CI_COMMIT_REF_PROTECTED == "true"'
+  script:
+    - sh ./buildkit-smoke.sh
+  artifacts:
+    paths: [image-metadata.json]
+    expire_in: 7 days

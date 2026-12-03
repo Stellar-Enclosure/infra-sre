@@ -1,0 +1,6 @@
+$TTL 60
+@ IN SOA ns1.mgmt.internal.egon.top. hostmaster.internal.egon.top. (
+  2026112501 300 60 86400 60
+)
+@ IN NS ns1.mgmt.internal.egon.top.
+@ IN A 172.22.92.1

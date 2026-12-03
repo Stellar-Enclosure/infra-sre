@@ -1,0 +1,11 @@
+(block cnpl_stage12_node_agent
+  (blockinherit container)
+  (typeattributeset sandbox_net_domain (process))
+  (allow process var_log_t (dir (getattr open read search watch)))
+  (allow process var_log_t (file (getattr ioctl lock map open read watch)))
+  (allow process container_log_t (dir (getattr open read search watch)))
+  (allow process container_log_t (file (getattr ioctl lock map open read watch)))
+  (allow process sysfs_t (dir (getattr open read search)))
+  (allow process sysfs_t (file (getattr open read)))
+  (allow process sysfs_t (lnk_file (getattr read)))
+)

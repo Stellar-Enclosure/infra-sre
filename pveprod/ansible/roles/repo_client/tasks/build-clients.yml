@@ -1,0 +1,40 @@
+---
+- name: 读取构建依赖的 Nexus 只读凭据
+  ansible.builtin.slurp:
+    src: "{{ repo_client_password_file }}"
+  delegate_to: localhost
+  become: false
+  register: repo_client_build_secret_file
+  no_log: true
+  when: repo_client_effective_password | default(repo_client_password) | length == 0
+
+- name: 确定构建依赖的只读凭据
+  ansible.builtin.set_fact:
+    repo_client_build_password: >-
+      {{ repo_client_effective_password | default(repo_client_password)
+         if repo_client_effective_password | default(repo_client_password) | length > 0
+         else (repo_client_build_secret_file.content | b64decode | trim) }}
+  no_log: true
+
+- name: 为 root 与 ops 生成 Maven Gradle npm pip NuGet Go RubyGems 和 Galaxy 配置
+  ansible.builtin.script: "configure_build_clients.py --user {{ item }} --nexus-url https://{{ repo_client_nexus_fqdn }} --username {{ repo_client_username }}"
+  args:
+    executable: /usr/bin/python3
+  environment:
+    CNPL_NEXUS_PASSWORD: "{{ repo_client_build_password }}"
+  loop: "{{ repo_client_build_users }}"
+  no_log: true
+  register: repo_client_build_configuration
+  changed_when: (repo_client_build_configuration.stdout | from_json).changed | bool
+
+- name: 安装登录会话的依赖源环境入口
+  ansible.builtin.copy:
+    dest: /etc/profile.d/cnpl-dependencies.sh
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by cnpl pveprod Ansible role repo_client.
+      if [ -r "$HOME/.config/cnpl-dependencies/env.sh" ]; then
+        . "$HOME/.config/cnpl-dependencies/env.sh"
+      fi

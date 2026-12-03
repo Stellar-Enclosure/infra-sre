@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+export KUBECONFIG="$HOME/.kube/pveprod-07-04.conf"
+[[ $(hostname -s) == admin && $(id -un) == ops ]]
+[[ ${1:-} == preview || ${1:-} == apply || ${1:-} == verify ]]
+[[ $(kubectl get ns kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]]
+[[ $(sudo -n ceph fsid) == 15168de2-e8b0-11f1-ad19-bc2411da042e ]]
+image=harbor.k8s.internal.egon.top/bootstrap/ceph@sha256:b2f0255d0e2626473e72f2ded7e67dfaf546272f1c6fa699e1aaffce288b6e57
+state="$HOME/.local/state/cnpl/pveprod-12-ceph-supplement"
+boundary="$HOME/.local/state/cnpl/pveprod-11-automated/data-boundary.py"
+install -d -m 0700 "$state"
+exec 9>"$state/lock"
+flock -n 9
+health() {
+    sudo -n ceph status -f json | jq -e '
+      .fsid=="15168de2-e8b0-11f1-ad19-bc2411da042e" and .health.status=="HEALTH_OK" and
+      .monmap.num_mons==3 and .osdmap.num_osds==3 and .osdmap.num_up_osds==3 and .osdmap.num_in_osds==3 and
+      all(.pgmap.pgs_by_state[]; .state_name=="active+clean")' >/dev/null
+}
+verify() {
+    health || return 1
+    sudo -n ceph orch ps --daemon_type ceph-exporter --refresh --format json | jq -e --arg image "$image" '
+      length==3 and ([.[].hostname]|sort)==["storage01","storage02","storage03"] and
+      all(.[];.status_desc=="running" and .container_image_name==$image)' >/dev/null || return 1
+    for suffix in 106 107 108; do
+        ssh -n -i "$HOME/.ssh/cnpl_pve9_deploy" -o BatchMode=yes -o StrictHostKeyChecking=yes "ops@172.22.92.$suffix" '
+          set -eo pipefail
+          [[ $(getenforce) == Enforcing && $(systemctl is-active firewalld) == active ]]
+          sudo -n ss -H -lnt "sport = :9926" | awk '\''$4!="127.0.0.1:9926" {exit 1} END {if(NR!=1)exit 1}'\''
+          curl -fsS --max-time 6 http://127.0.0.1:9926/metrics | awk '\''/^ceph_osd_/ {n++} END {if(n==0)exit 1;print "Local OSD perf-counter samples",n}'\''' || return 1
+        if curl --silent --connect-timeout 2 --max-time 3 "http://172.22.92.$suffix:9926/metrics" >/dev/null; then
+            printf 'Exporter unexpectedly reachable on the host network\n' >&2
+            return 1
+        fi
+    done
+    printf 'Three loopback-only Ceph exporters use the approved Harbor digest\n'
+}
+health
+[[ $(sudo -n ceph config dump -f json | jq -r '.[]|select(.name=="container_image")|.value') == "$image" ]]
+case $1 in
+    preview) sudo -n ceph orch apply --dry-run -i ceph-exporter.yaml ;;
+    apply)
+        python3 -B "$boundary" >"$state/data-before.json"
+        sudo -n ceph orch apply --dry-run -i ceph-exporter.yaml
+        sudo -n ceph orch apply -i ceph-exporter.yaml
+        for attempt in {1..36}; do
+            if verify >"$state/verify.log" 2>&1; then break; fi
+            sleep 5
+        done
+        verify | tee "$state/verify.log"
+        python3 -B "$boundary" >"$state/data-after.json"
+        cmp "$state/data-before.json" "$state/data-after.json"
+        sha256sum "$state/data-after.json"
+        ;;
+    verify) verify ;;
+esac

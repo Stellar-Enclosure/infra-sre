@@ -1,0 +1,530 @@
+rule_files:
+- candidate-rules.yaml
+evaluation_interval: 15s
+fuzzy_compare: true
+tests:
+- name: CNPG both error sources and changing Pod IP keep one persistent identity
+  interval: 15s
+  input_series:
+  - series: cnpg_last_error{job="cnpg",namespace="data-prod",cnpg_cluster="pg-app",pod="pg-app-1",instance="old:9187"}
+    values: 1x12 stale
+  - series: cnpg_last_error{job="cnpg",namespace="data-prod",cnpg_cluster="pg-app",pod="pg-app-1",instance="new:9187"}
+    values: _x12 1x40
+  - series: cnpg_collector_last_collection_error{job="cnpg",namespace="data-prod",cnpg_cluster="pg-app",pod="pg-app-1",instance="new:9187",query="one"}
+    values: _x12 1x40
+  - series: cnpg_collector_last_collection_error{job="cnpg",namespace="data-prod",cnpg_cluster="pg-app",pod="pg-app-1",instance="new:9187",query="two"}
+    values: _x12 1x40
+  promql_expr_test:
+  - expr: count by(namespace,cnpg_cluster,pod)(ALERTS{alertname="PostgresMetricsCollectionError",alertstate="firing"})
+    eval_time: 7m
+    exp_samples:
+    - labels: '{namespace="data-prod",cnpg_cluster="pg-app",pod="pg-app-1"}'
+      value: 1
+  - expr: count(ALERTS{alertname="PostgresMetricsCollectionError",alertstate="firing",env="prod",severity="warning"})
+      or vector(0)
+    eval_time: 7m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+- name: Built-in collector failure remains visible when custom error gauge is zero
+  interval: 15s
+  input_series:
+  - series: cnpg_last_error{job="cnpg",namespace="data-prod",cnpg_cluster="pg-app",pod="pg-app-1",instance="one:9187"}
+    values: '0x40'
+  - series: cnpg_collector_last_collection_error{job="cnpg",namespace="data-prod",cnpg_cluster="pg-app",pod="pg-app-1",instance="one:9187"}
+    values: 1x40
+  promql_expr_test:
+  - expr: count(ALERTS{alertname="PostgresMetricsCollectionError",alertstate="firing"}) or vector(0)
+    eval_time: 6m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+- name: CNPG transient error does not fire and sustained error recovers after hold
+  interval: 15s
+  input_series:
+  - series: cnpg_last_error{job="cnpg",namespace="data-prod",cnpg_cluster="pg-app",pod="pg-app-1"}
+    values: 1x32 0x24
+  - series: cnpg_collector_last_collection_error{job="cnpg",namespace="data-prod",cnpg_cluster="pg-app",pod="pg-app-1"}
+    values: '0x60'
+  promql_expr_test:
+  - expr: count(ALERTS{alertname="PostgresMetricsCollectionError",alertstate="firing"}) or vector(0)
+    eval_time: 4m
+    exp_samples:
+    - labels: '{}'
+      value: 0
+  - expr: count(ALERTS{alertname="PostgresMetricsCollectionError",alertstate="firing"}) or vector(0)
+    eval_time: 6m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: count(ALERTS{alertname="PostgresMetricsCollectionError",alertstate="firing"}) or vector(0)
+    eval_time: 9m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: count(ALERTS{alertname="PostgresMetricsCollectionError",alertstate="firing"}) or vector(0)
+    eval_time: 11m
+    exp_samples:
+    - labels: '{}'
+      value: 0
+- name: KSM workload namespace compatible across scrape target migration
+  interval: 15s
+  input_series:
+  - series: kube_statefulset_status_replicas_ready{job="kube-state-metrics",namespace="observability",exported_namespace="data-prod",statefulset="rabbitmq-prod-server"}
+    values: 1x20 stale
+  - series: kube_statefulset_status_replicas_ready{job="kube-state-metrics",namespace="data-prod",statefulset="rabbitmq-prod-server"}
+    values: _x20 1x20
+  - series: kube_pod_status_reason{job="kube-state-metrics",namespace="observability",exported_namespace="baseline-test",pod="evicted-proof",reason="Evicted"}
+    values: 1x40
+  - series: kube_node_status_condition{job="kube-state-metrics",namespace="observability",node="worker01",condition="Ready",status="true"}
+    values: '0x40'
+  promql_expr_test:
+  - expr: count(ALERTS{alertname="RabbitMQReplicaQuorumRisk",alertstate="firing",namespace="data-prod",env="prod",severity="critical"})
+      or vector(0)
+    eval_time: 6m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: count(ALERTS{alertname="EvictedPodAccumulation",alertstate="firing",namespace="baseline-test",env="test",severity="warning"})
+      or vector(0)
+    eval_time: 6m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: count(ALERTS{alertname="KubernetesNodeNotReady",alertstate="firing",node="worker01",env="platform"}) or vector(0)
+    eval_time: 6m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+- name: prod SLO low traffic is suppressed
+  interval: 15s
+  input_series:
+  - series: http_server_requests_seconds_count{job="baseline-java",namespace="baseline-prod",uri="/api/probe",status="200"}
+    values: 0+1x40
+  - series: http_server_requests_seconds_count{job="baseline-java",namespace="baseline-prod",uri="/api/probe",status="500"}
+    values: 0+1x40
+  - series: http_server_requests_seconds_bucket{job="baseline-java",namespace="baseline-prod",uri="/api/probe",le="0.1"}
+    values: 0+0x40
+  - series: http_server_requests_seconds_bucket{job="baseline-java",namespace="baseline-prod",uri="/api/probe",le="1"}
+    values: 0+1x40
+  - series: http_server_requests_seconds_bucket{job="baseline-java",namespace="baseline-prod",uri="/api/probe",le="+Inf"}
+    values: 0+1x40
+  promql_expr_test:
+  - expr: count(ALERTS{alertname="BaselineHTTP5xxSLO",alertstate="firing"}) or vector(0)
+    eval_time: 6m
+    exp_samples:
+    - labels: '{}'
+      value: 0
+  - expr: count(ALERTS{alertname="BaselineHTTPP99SLO",alertstate="firing"}) or vector(0)
+    eval_time: 8m
+    exp_samples:
+    - labels: '{}'
+      value: 0
+- name: prod SLO positive traffic remains actionable
+  interval: 15s
+  input_series:
+  - series: http_server_requests_seconds_count{job="baseline-java",namespace="baseline-prod",uri="/api/probe",status="200"}
+    values: 0+30x40
+  - series: http_server_requests_seconds_count{job="baseline-java",namespace="baseline-prod",uri="/api/probe",status="500"}
+    values: 0+1x40
+  - series: http_server_requests_seconds_bucket{job="baseline-java",namespace="baseline-prod",uri="/api/probe",le="0.1"}
+    values: 0+0x40
+  - series: http_server_requests_seconds_bucket{job="baseline-java",namespace="baseline-prod",uri="/api/probe",le="1"}
+    values: 0+30x40
+  - series: http_server_requests_seconds_bucket{job="baseline-java",namespace="baseline-prod",uri="/api/probe",le="+Inf"}
+    values: 0+30x40
+  promql_expr_test:
+  - expr: count(ALERTS{alertname="BaselineHTTP5xxSLO",alertstate="firing"}) or vector(0)
+    eval_time: 6m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: count(ALERTS{alertname="BaselineHTTPP99SLO",alertstate="firing"}) or vector(0)
+    eval_time: 8m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: count(ALERTS{alertname="BaselineHTTP5xxSLO",alertstate="firing",env="prod",severity="critical"}) or vector(0)
+    eval_time: 6m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+- name: test SLO low traffic is suppressed
+  interval: 15s
+  input_series:
+  - series: http_server_requests_seconds_count{job="baseline-java",namespace="baseline-test",uri="/api/probe",status="200"}
+    values: 0+1x40
+  - series: http_server_requests_seconds_count{job="baseline-java",namespace="baseline-test",uri="/api/probe",status="500"}
+    values: 0+1x40
+  - series: http_server_requests_seconds_bucket{job="baseline-java",namespace="baseline-test",uri="/api/probe",le="0.1"}
+    values: 0+0x40
+  - series: http_server_requests_seconds_bucket{job="baseline-java",namespace="baseline-test",uri="/api/probe",le="1"}
+    values: 0+1x40
+  - series: http_server_requests_seconds_bucket{job="baseline-java",namespace="baseline-test",uri="/api/probe",le="+Inf"}
+    values: 0+1x40
+  promql_expr_test:
+  - expr: count(ALERTS{alertname="BaselineHTTP5xxSLO",alertstate="firing"}) or vector(0)
+    eval_time: 6m
+    exp_samples:
+    - labels: '{}'
+      value: 0
+  - expr: count(ALERTS{alertname="BaselineHTTPP99SLO",alertstate="firing"}) or vector(0)
+    eval_time: 8m
+    exp_samples:
+    - labels: '{}'
+      value: 0
+- name: test SLO positive traffic remains actionable
+  interval: 15s
+  input_series:
+  - series: http_server_requests_seconds_count{job="baseline-java",namespace="baseline-test",uri="/api/probe",status="200"}
+    values: 0+30x40
+  - series: http_server_requests_seconds_count{job="baseline-java",namespace="baseline-test",uri="/api/probe",status="500"}
+    values: 0+1x40
+  - series: http_server_requests_seconds_bucket{job="baseline-java",namespace="baseline-test",uri="/api/probe",le="0.1"}
+    values: 0+0x40
+  - series: http_server_requests_seconds_bucket{job="baseline-java",namespace="baseline-test",uri="/api/probe",le="1"}
+    values: 0+30x40
+  - series: http_server_requests_seconds_bucket{job="baseline-java",namespace="baseline-test",uri="/api/probe",le="+Inf"}
+    values: 0+30x40
+  promql_expr_test:
+  - expr: count(ALERTS{alertname="BaselineHTTP5xxSLO",alertstate="firing"}) or vector(0)
+    eval_time: 6m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: count(ALERTS{alertname="BaselineHTTPP99SLO",alertstate="firing"}) or vector(0)
+    eval_time: 8m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: count(ALERTS{alertname="BaselineHTTP5xxSLO",alertstate="firing",env="test",severity="warning"}) or vector(0)
+    eval_time: 6m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+- name: Disk numerator denominator and readonly match for node and host sources
+  interval: 15s
+  input_series:
+  - series: node_filesystem_avail_bytes{job="node",instance="worker01",node="worker01",device="/dev/vda",fstype="xfs",mountpoint="/"}
+    values: 10x40
+  - series: node_filesystem_size_bytes{job="node",instance="worker01",node="worker01",device="/dev/vda",fstype="xfs",mountpoint="/"}
+    values: 100x40
+  - series: node_filesystem_readonly{job="node",instance="worker01",node="worker01",device="/dev/vda",fstype="xfs",mountpoint="/"}
+    values: '0x40'
+  - series: up{job="node",instance="worker01",node="worker01"}
+    values: 1x40
+  - series: node_filesystem_avail_bytes{job="stage12-host-os",instance="admin",environment="pveprod",origin="host",device="/dev/vda",fstype="xfs",mountpoint="/var/lib/cnplalloywal"}
+    values: 10x40
+  - series: node_filesystem_size_bytes{job="stage12-host-os",instance="admin",environment="pveprod",origin="host",device="/dev/vda",fstype="xfs",mountpoint="/var/lib/cnplalloywal"}
+    values: 100x40
+  - series: node_filesystem_readonly{job="stage12-host-os",instance="admin",environment="pveprod",origin="host",device="/dev/vda",fstype="xfs",mountpoint="/var/lib/cnplalloywal"}
+    values: '0x40'
+  - series: node_filesystem_avail_bytes{job="node",instance="worker02",node="worker02",device="/dev/vda",fstype="xfs",mountpoint="/"}
+    values: 10x40
+  - series: node_filesystem_size_bytes{job="node",instance="worker02",node="worker02",device="/dev/vda",fstype="xfs",mountpoint="/"}
+    values: 100x40
+  - series: node_filesystem_readonly{job="node",instance="worker02",node="worker02",device="/dev/vda",fstype="xfs",mountpoint="/"}
+    values: 1x40
+  - series: up{job="node",instance="worker02",node="worker02"}
+    values: 1x40
+  - series: up{job="node",instance="infra01",node="infra01"}
+    values: 1x40
+  promql_expr_test:
+  - expr: count(ALERTS{alertname="NodeDiskAlmostFull",alertstate="firing"}) or vector(0)
+    eval_time: 6m
+    exp_samples:
+    - labels: '{}'
+      value: 2
+  - expr: count(ALERTS{alertname="NodeFilesystemMetricsMissing",alertstate="firing"}) or vector(0)
+    eval_time: 6m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: count by(node)(ALERTS{alertname="NodeFilesystemMetricsMissing",alertstate="firing"})
+    eval_time: 6m
+    exp_samples:
+    - labels: '{node="infra01"}'
+      value: 1
+- name: Backup source absent is distinct from actual stale last success
+  interval: 15s
+  input_series: []
+  promql_expr_test:
+  - expr: count(ALERTS{alertname="Stage13DRBackupFailed",alertstate="firing"}) or vector(0)
+    eval_time: 1m
+    exp_samples:
+    - labels: '{}'
+      value: 0
+  - expr: count(ALERTS{alertname="Stage13DRBackupFailed",alertstate="firing",reason="metrics-unavailable"}) or vector(0)
+    eval_time: 3m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: count(ALERTS{alertname="Stage13DRBackupStale",alertstate="firing"}) or vector(0)
+    eval_time: 3m
+    exp_samples:
+    - labels: '{}'
+      value: 0
+  - expr: count(ALERTS{alertname="Stage13VeleroBackupFailed",alertstate="firing",reason="metrics-unavailable"}) or vector(0)
+    eval_time: 3m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: count(ALERTS{alertname="Stage13VeleroBackupStale",alertstate="firing"}) or vector(0)
+    eval_time: 3m
+    exp_samples:
+    - labels: '{}'
+      value: 0
+- name: Backup stale time recovers after two minute hold
+  interval: 15s
+  input_series:
+  - series: cnpl_stage13_dr_backup_last_run_failed{instance="admin"}
+    values: '0x40'
+  - series: cnpl_stage13_dr_backup_last_success_timestamp_seconds{instance="admin"}
+    values: -100000x16 240x24
+  promql_expr_test:
+  - expr: count(ALERTS{alertname="Stage13DRBackupStale",alertstate="firing"}) or vector(0)
+    eval_time: 3m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: count(ALERTS{alertname="Stage13DRBackupStale",alertstate="firing"}) or vector(0)
+    eval_time: 5m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: count(ALERTS{alertname="Stage13DRBackupStale",alertstate="firing"}) or vector(0)
+    eval_time: 7m
+    exp_samples:
+    - labels: '{}'
+      value: 0
+  - expr: count(ALERTS{alertname="Stage13DRBackupFailed",alertstate="firing"}) or vector(0)
+    eval_time: 3m
+    exp_samples:
+    - labels: '{}'
+      value: 0
+- name: DLQ nonempty is separate from new confirmed arrivals and raw summary has one owner
+  interval: 15s
+  input_series:
+  - series: rabbitmq_detailed_queue_messages{job="rabbitmq",namespace="data-prod",vhost="app-prod",queue="platform.events.dlq",pod="rabbitmq-prod-server-0"}
+    values: 3x40
+  - series: rabbitmq_detailed_queue_messages{job="rabbitmq",namespace="data-test",vhost="app-test",queue="platform.events.dlq",pod="rabbitmq-test-server-0"}
+    values: 1x40
+  - series: rabbitmq_global_messages_dead_lettered_confirmed_total{job="rabbitmq",scrape_endpoint="summary",namespace="data-prod",queue_type="rabbit_quorum_queue",dead_letter_strategy="at_least_once"}
+    values: 9x40
+  promql_expr_test:
+  - expr: count(ALERTS{alertname="RabbitMQDLQBacklog",alertstate="firing",env="prod"}) or vector(0)
+    eval_time: 6m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: count(ALERTS{alertname="RabbitMQDLQBacklog",alertstate="firing",env="test"}) or vector(0)
+    eval_time: 6m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: count(ALERTS{alertname="RabbitMQDeadLettersNew",alertstate="firing"}) or vector(0)
+    eval_time: 6m
+    exp_samples:
+    - labels: '{}'
+      value: 0
+- name: Stellar test alerts preserve signal and allowlist boundaries
+  interval: 15s
+  input_series:
+  - series: http_server_requests_seconds_count{job="stellar-enclosure-test",namespace="stellar-apps-test",app="warn",uri="/api",status="500"}
+    values: 0+3x40
+  - series: http_server_requests_seconds_count{job="stellar-enclosure-test",namespace="stellar-apps-test",app="warn",uri="/api",status="200"}
+    values: 0+97x40
+  - series: http_server_requests_seconds_count{job="stellar-enclosure-test",namespace="stellar-permission-test",app="critical",uri="/api",status="500"}
+    values: 0+15x40
+  - series: http_server_requests_seconds_count{job="stellar-enclosure-test",namespace="stellar-permission-test",app="critical",uri="/api",status="200"}
+    values: 0+85x40
+  - series: http_server_requests_seconds_count{job="stellar-enclosure-test",namespace="stellar-apps-test",app="sparse",uri="/api",status="500"}
+    values: 0+1x40
+  - series: http_server_requests_seconds_count{job="stellar-enclosure-test",namespace="stellar-apps-test",app="sparse",uri="/api",status="200"}
+    values: 0+1x40
+  - series: http_server_requests_seconds_count{job="stellar-enclosure-test",namespace="stellar-apps-prod",app="prod-excluded",uri="/api",status="500"}
+    values: 0+99x40
+  - series: http_server_requests_seconds_count{job="stellar-enclosure-test",namespace="stellar-apps-prod",app="prod-excluded",uri="/api",status="200"}
+    values: 0+1x40
+  - series: http_server_requests_seconds_bucket{job="stellar-enclosure-test",namespace="stellar-apps-test",app="slow",uri="/api",le="0.5"}
+    values: 0+25x40
+  - series: http_server_requests_seconds_bucket{job="stellar-enclosure-test",namespace="stellar-apps-test",app="slow",uri="/api",le="1"}
+    values: 0+30x40
+  - series: http_server_requests_seconds_bucket{job="stellar-enclosure-test",namespace="stellar-apps-test",app="slow",uri="/api",le="2"}
+    values: 0+100x40
+  - series: http_server_requests_seconds_bucket{job="stellar-enclosure-test",namespace="stellar-apps-test",app="slow",uri="/api",le="+Inf"}
+    values: 0+100x40
+  - series: kube_pod_status_ready{job="kube-state-metrics",namespace="stellar-apps-test",pod="workload",uid="workload",condition="true"}
+    values: '0x40'
+  - series: kube_pod_owner{job="kube-state-metrics",namespace="stellar-apps-test",pod="workload",uid="workload",owner_kind="ReplicaSet",owner_is_controller="true"}
+    values: 1x40
+  - series: kube_pod_status_ready{job="kube-state-metrics",namespace="observability",pod="older-label-workload",uid="older-label-workload",exported_namespace="stellar-web-test",condition="true"}
+    values: '0x40'
+  - series: kube_pod_owner{job="kube-state-metrics",namespace="observability",pod="older-label-workload",uid="older-label-workload",exported_namespace="stellar-web-test",owner_kind="ReplicaSet",owner_is_controller="true"}
+    values: 1x40
+  - series: kube_pod_status_ready{job="kube-state-metrics",namespace="stellar-apps-test",pod="one-shot",uid="one-shot",condition="true"}
+    values: '0x40'
+  - series: kube_pod_owner{job="kube-state-metrics",namespace="stellar-apps-test",pod="one-shot",uid="one-shot",owner_kind="Job",owner_is_controller="true"}
+    values: 1x40
+  - series: kube_pod_status_ready{job="kube-state-metrics",namespace="data-prod",pod="outside-stellar",uid="outside-stellar",condition="true"}
+    values: '0x40'
+  - series: kube_pod_owner{job="kube-state-metrics",namespace="data-prod",pod="outside-stellar",uid="outside-stellar",owner_kind="ReplicaSet",owner_is_controller="true"}
+    values: 1x40
+  - series: jvm_memory_used_bytes{job="stellar-enclosure-test",namespace="stellar-apps-test",app="slow",pod="slow-01",area="heap",id="G1 Old Gen"}
+    values: 90x40
+  - series: jvm_memory_used_bytes{job="stellar-enclosure-test",namespace="stellar-apps-test",app="young",pod="young-01",area="heap",id="G1 Eden Space"}
+    values: 90x40
+  - series: jvm_memory_max_bytes{job="stellar-enclosure-test",namespace="stellar-apps-test",app="slow",pod="slow-01",area="heap",id="G1 Old Gen"}
+    values: 100x40
+  - series: jvm_memory_max_bytes{job="stellar-enclosure-test",namespace="stellar-apps-test",app="young",pod="young-01",area="heap",id="G1 Eden Space"}
+    values: 100x40
+  - series: hikaricp_connections_pending{job="stellar-enclosure-test",namespace="stellar-apps-test",app="slow",pod="slow-01",pool="main"}
+    values: 2x40
+  - series: kube_job_failed{job="kube-state-metrics",namespace="stellar-platform-test",job_name="tianshu-migrate",condition="true"}
+    values: 1x40
+  - series: kube_job_failed{job="kube-state-metrics",namespace="data-prod",job_name="shoubing-migrate",condition="true"}
+    values: 1x40
+  - series: kube_job_status_failed{job="kube-state-metrics",namespace="stellar-apps-test",job_name="tianji-migrate"}
+    values: 1x40
+  - series: argocd_app_info{job="argocd",namespace="argocd",dest_namespace="stellar-platform-test",name="stellar-test-wave-c",sync_status="OutOfSync"}
+    values: 1x40
+  - series: argocd_app_info{job="argocd",namespace="argocd",dest_namespace="stellar-platform-test",name="stellar-test-shared",sync_status="Synced"}
+    values: 1x40
+  - series: argocd_app_info{job="argocd",namespace="argocd",dest_namespace="stellar-platform-test",name="baseline-something",sync_status="OutOfSync"}
+    values: 1x40
+  - series: up{job="stellar-enclosure-test",namespace="stellar-apps-test",app="tianji-agent-api"}
+    values: 1x40
+  - series: traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name="http get /api/tianji/v1/agent-sessions",service="tianji-agent-server",le="0.5"}
+    values: 0+25x40
+  - series: traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name="http get /api/tianji/v1/agent-sessions",service="tianji-agent-server",le="1"}
+    values: 0+30x40
+  - series: traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name="http get /api/tianji/v1/agent-sessions",service="tianji-agent-server",le="2"}
+    values: 0+100x40
+  - series: traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name="http get /api/tianji/v1/agent-sessions",service="tianji-agent-server",le="+Inf"}
+    values: 0+100x40
+  - series: up{job="stellar-enclosure-test",namespace="stellar-apps-test",app="tianji-process-api"}
+    values: 1x40
+  - series: traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name="egon.tianquan.shoubing.v1.IdentityDirectoryService/BatchGetIdentityProfiles",service="tianji-process-server",le="1"}
+    values: 0+0x40
+  - series: traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name="egon.tianquan.shoubing.v1.IdentityDirectoryService/BatchGetIdentityProfiles",service="tianji-process-server",le="10"}
+    values: 0+100x40
+  - series: traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name="egon.tianquan.shoubing.v1.IdentityDirectoryService/BatchGetIdentityProfiles",service="tianji-process-server",le="+Inf"}
+    values: 0+100x40
+  # The fallback uses its own latency bucket counts, even when HTTP counters show high traffic.
+  - series: up{job="stellar-enclosure-test",namespace="stellar-permission-test",app="tianquan-shoubing"}
+    values: 1x40
+  - series: http_server_requests_seconds_count{job="stellar-enclosure-test",namespace="stellar-permission-test",app="tianquan-shoubing",uri="/api",status="200"}
+    values: 0+100x40
+  - series: traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name="http post",service="tianquan-shoubing-admin",le="1"}
+    values: 0+0x40
+  - series: traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name="http post",service="tianquan-shoubing-admin",le="2"}
+    values: 0+1x40
+  - series: traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name="http post",service="tianquan-shoubing-admin",le="+Inf"}
+    values: 0+1x40
+  # The selected Micrometer histogram stays fast even if Tempo reports slow spans.
+  - series: up{job="stellar-enclosure-test",namespace="stellar-platform-test",app="tianshu-admin"}
+    values: 1x40
+  - series: http_server_requests_seconds_bucket{job="stellar-enclosure-test",namespace="stellar-platform-test",app="tianshu-admin",uri="/api",le="0.5"}
+    values: 0+100x40
+  - series: http_server_requests_seconds_bucket{job="stellar-enclosure-test",namespace="stellar-platform-test",app="tianshu-admin",uri="/api",le="1"}
+    values: 0+100x40
+  - series: http_server_requests_seconds_bucket{job="stellar-enclosure-test",namespace="stellar-platform-test",app="tianshu-admin",uri="/api",le="+Inf"}
+    values: 0+100x40
+  - series: traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name="http post",service="stellar-enclosure-tianshu-admin",le="1"}
+    values: 0+0x40
+  - series: traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name="http post",service="stellar-enclosure-tianshu-admin",le="2"}
+    values: 0+100x40
+  - series: traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name="http post",service="stellar-enclosure-tianshu-admin",le="+Inf"}
+    values: 0+100x40
+  promql_expr_test:
+  - expr: count(ALERTS{alertname="StellarTestHTTP5xxHigh",alertstate="firing",env="test",component="stellar-enclosure",severity="warning"}) or vector(0)
+    eval_time: 7m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: count(ALERTS{alertname="StellarTestHTTP5xxHigh",alertstate="firing",env="test",component="stellar-enclosure",severity="critical"}) or vector(0)
+    eval_time: 7m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: count by (namespace, app) (ALERTS{alertname="StellarTestHTTPP99High",alertstate="firing",env="test",component="stellar-enclosure"})
+    eval_time: 7m
+    exp_samples:
+    - labels: '{namespace="stellar-apps-test",app="slow"}'
+      value: 1
+    - labels: '{namespace="stellar-apps-test",app="tianji-agent-api"}'
+      value: 1
+  - expr: count(ALERTS{alertname="StellarTestPodCrashLoopOrNotReady",alertstate="firing",env="test",component="stellar-enclosure"}) or vector(0)
+    eval_time: 7m
+    exp_samples:
+    - labels: '{}'
+      value: 2
+  - expr: count(ALERTS{alertname="StellarTestJVMHeapHigh",alertstate="firing",env="test",component="stellar-enclosure"}) or vector(0)
+    eval_time: 7m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: count(ALERTS{alertname="StellarTestHikariPoolExhausted",alertstate="firing",env="test",component="stellar-enclosure"}) or vector(0)
+    eval_time: 7m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: count(ALERTS{alertname="StellarTestFlywayJobFailed",alertstate="firing",env="test",component="stellar-enclosure"}) or vector(0)
+    eval_time: 7m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: count(ALERTS{alertname="StellarTestArgoCDOutOfSync",alertstate="firing",env="test",component="stellar-enclosure"}) or vector(0)
+    eval_time: 7m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: count(ALERTS{alertname="StellarTestArgoCDOutOfSync",alertstate="firing",env="test",component="stellar-enclosure"}) or vector(0)
+    eval_time: 4m
+    exp_samples:
+    - labels: '{}'
+      value: 0
+- name: Platform scrape alerts group by job and recover after sustained target failure
+  interval: 15s
+  input_series:
+  - series: up{cluster="pveprod",job="kube-scheduler",instance="cp01"}
+    values: 0x48 1x30
+  - series: up{cluster="pveprod",job="kube-scheduler",instance="cp02"}
+    values: 0x48 1x30
+  - series: up{cluster="pveprod",job="kube-controller-manager",instance="cp01"}
+    values: '0x80'
+  - series: up{cluster="pveprod",job="kubelet-cadvisor",instance="infra02"}
+    values: '0x80'
+  - series: up{environment="pveprod",job="stage12-host-os",instance="admin"}
+    values: '0x80'
+  - series: up{cluster="pveprod",job="apiserver",instance="cp01"}
+    values: 0x11 1x68
+  - series: up{cluster="pveprod",job="baseline-java",instance="retired"}
+    values: '0x80'
+  - series: up{cluster="pveprod",job="velero-retention",instance="already-covered"}
+    values: '0x80'
+  - series: up{cluster="independent",job="kube-scheduler",instance="excluded"}
+    values: '0x80'
+  promql_expr_test:
+  - expr: ALERTS{alertname="PlatformScrapeTargetDown",alertstate="firing"}
+    eval_time: 9m45s
+    exp_samples: []
+  - expr: count by (job) (ALERTS{alertname="PlatformScrapeTargetDown",alertstate="firing",cluster="pveprod-07-04",env="platform",severity="warning"})
+    eval_time: 11m
+    exp_samples:
+    - labels: '{job="kube-scheduler"}'
+      value: 1
+    - labels: '{job="kube-controller-manager"}'
+      value: 1
+    - labels: '{job="kubelet-cadvisor"}'
+      value: 1
+    - labels: '{job="stage12-host-os"}'
+      value: 1
+  - expr: count(ALERTS{alertname="PlatformScrapeTargetDown",alertstate="firing",job="kube-scheduler"})
+    eval_time: 13m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: ALERTS{alertname="PlatformScrapeTargetDown",alertstate="firing",job="kube-scheduler"}
+    eval_time: 15m
+    exp_samples: []

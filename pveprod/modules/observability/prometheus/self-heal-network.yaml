@@ -1,0 +1,15 @@
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: stage12-alertmanager-self-heal
+  namespace: observability
+spec:
+  endpointSelector:
+    matchLabels:
+      observability.egon.top/component: alertmanager
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            observability.egon.top/component: self-heal
+      toPorts:
+        - ports: [{port: "8443", protocol: TCP}]

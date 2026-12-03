@@ -1,0 +1,28 @@
+---
+# 控制平面专用防火墙规则与资源预留（4 vCPU / 8 GiB RAM）
+k8s_node_role_name: control_plane
+
+k8s_node_pod_cidr_api_rule: 'rule family="ipv4" source address="10.244.0.0/16" port port="6443" protocol="tcp" accept'
+
+host_firewall_role_rich_rules:
+  - 'rule family="ipv4" source address="172.22.92.0/24" port port="6443" protocol="tcp" accept'
+  - "{{ k8s_node_pod_cidr_api_rule }}"
+  - 'rule family="ipv4" source address="10.77.21.0/24" port port="6443" protocol="tcp" accept'
+  - 'rule family="ipv4" source ipset="cnpl-k8s-cp" port port="2379-2380" protocol="tcp" accept'
+  - 'rule family="ipv4" source ipset="cnpl-k8s-cp" port port="10257" protocol="tcp" accept'
+  - 'rule family="ipv4" source ipset="cnpl-k8s-cp" port port="10259" protocol="tcp" accept'
+
+k8s_node_system_reserved:
+  cpu: "200m"
+  memory: "512Mi"
+  ephemeral-storage: "2Gi"
+
+k8s_node_kube_reserved:
+  cpu: "200m"
+  memory: "512Mi"
+  ephemeral-storage: "2Gi"
+
+k8s_node_eviction_hard:
+  memory.available: "256Mi"
+  nodefs.available: "10%"
+  nodefs.inodesFree: "5%"

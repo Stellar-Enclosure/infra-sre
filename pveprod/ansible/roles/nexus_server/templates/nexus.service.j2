@@ -1,0 +1,18 @@
+[Unit]
+Description=Sonatype Nexus Repository
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{ nexus_server_user }}
+Group={{ nexus_server_group }}
+LimitNOFILE=65536
+WorkingDirectory={{ nexus_server_home }}
+ExecStart={{ nexus_server_home }}/bin/nexus run
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target

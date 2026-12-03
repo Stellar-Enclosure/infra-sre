@@ -1,0 +1,182 @@
+---
+- name: 核对节点的 07-02 OS 和网络基线
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.hostname == inventory_hostname
+      - ansible_facts.distribution == 'Rocky'
+      - ansible_facts.distribution_major_version == '10'
+      - ansible_facts.architecture == 'x86_64'
+      - ansible_facts.selinux.status == 'enabled'
+      - ansible_facts.selinux.mode == 'enforcing'
+      - ansible_facts.default_ipv4.address == ansible_host
+      - ansible_facts.default_ipv4.gateway == '172.22.92.1'
+      - ansible_facts.default_ipv4.mtu | int >= 1500
+    quiet: true
+
+- name: 核对已登记的锁定 RPM
+  ansible.builtin.command:
+    argv: "{{ ['rpm', '-q'] + k8s_node_locked_packages }}"
+  changed_when: false
+  check_mode: false
+
+- name: 核对启动基线和内核转发参数
+  ansible.builtin.shell: |
+    set -euo pipefail
+    test -z "$(swapon --noheadings --raw)"
+    test -s /etc/cnpl/kubelet-node-reservation.yaml
+    test "$(sysctl -n net.ipv4.ip_forward)" = 1
+    test "$(sysctl -n net.ipv4.conf.all.rp_filter)" = 0
+    test "$(sysctl -n net.ipv4.conf.default.rp_filter)" = 0
+    test "$(stat -fc '%T' /sys/fs/cgroup)" = cgroup2fs
+    systemctl is-active --quiet containerd
+    systemctl is-active --quiet firewalld
+    systemctl is-enabled --quiet kubelet
+    crictl info | jq -e '.status.conditions[] | select(.type == "RuntimeReady") | .status == true' >/dev/null
+  args:
+    executable: /bin/bash
+  changed_when: false
+  check_mode: false
+
+- name: 核对节点解析 API FQDN
+  ansible.builtin.command: "dig +short A {{ k8s_cluster_api_fqdn }}"
+  register: k8s_cluster_node_dns
+  changed_when: false
+  check_mode: false
+  failed_when: k8s_cluster_node_dns.rc != 0 or k8s_cluster_node_dns.stdout_lines != [k8s_cluster_api_vip]
+
+- name: 首次引导确认 API VIP 尚未分配
+  ansible.builtin.command:
+    argv:
+      - arping
+      - -D
+      - -q
+      - -c
+      - "3"
+      - -w
+      - "5"
+      - -I
+      - "{{ ansible_facts.default_ipv4.interface }}"
+      - "{{ k8s_cluster_api_vip }}"
+  changed_when: false
+  check_mode: false
+  when: inventory_hostname == 'cp01' and not (hostvars.cp01.k8s_cluster_uid_before | length)
+
+- name: 识别节点的现有 kubeadm 状态
+  ansible.builtin.shell: |
+    set -euo pipefail
+    control_plane="$CNPL_0704_CONTROL_PLANE"
+    if [[ -s /etc/kubernetes/kubelet.conf ]]; then
+      test -s /var/lib/kubelet/config.yaml
+      test -s /var/lib/kubelet/kubeadm-flags.env
+      systemctl is-active --quiet kubelet
+      if [[ $(hostname -s) != cp01 ]]; then
+        test -d "$CNPL_0704_STATE/join.complete"
+        test ! -e "$CNPL_0704_STATE/join.started"
+      fi
+      if [[ $control_plane == yes ]]; then
+        test -s /etc/kubernetes/admin.conf
+        test -s /etc/kubernetes/manifests/kube-apiserver.yaml
+        test -s /etc/kubernetes/manifests/etcd.yaml
+        test -d /var/lib/etcd/member
+      else
+        test ! -e /etc/kubernetes/admin.conf
+        test ! -e /var/lib/etcd/member
+      fi
+      printf '%s\n' joined
+    else
+      for path in /etc/kubernetes/{admin.conf,super-admin.conf,kubelet.conf,bootstrap-kubelet.conf,pki/ca.crt} /var/lib/kubelet/{config.yaml,kubeadm-flags.env} /var/lib/etcd/member; do
+        if [[ -e $path || -L $path ]]; then
+          printf '发现 Kubernetes 残留 %s\n' "$path" >&2
+          exit 1
+        fi
+      done
+      for dir in /etc/kubernetes/manifests /etc/cni/net.d; do
+        if [[ -d $dir && -n $(find "$dir" -mindepth 1 -maxdepth 1 -print -quit) ]]; then
+          printf '发现 Kubernetes 残留目录内容 %s\n' "$dir" >&2
+          exit 1
+        fi
+      done
+      if systemctl is-active --quiet kubelet; then
+        printf 'kubelet 活动但没有注册配置\n' >&2
+        exit 1
+      fi
+      for marker in "$CNPL_0704_STATE"/{init.started,join.started,join.complete}; do
+        if [[ -e $marker ]]; then
+          printf '发现一次尚未确认完成的 07-04 操作 %s\n' "$marker" >&2
+          exit 1
+        fi
+      done
+      containers=$(crictl ps -a -q)
+      sandboxes=$(crictl pods -q)
+      test -z "$containers$sandboxes"
+      printf '%s\n' fresh
+    fi
+  args:
+    executable: /bin/bash
+  environment:
+    LANG: C
+    CNPL_0704_CONTROL_PLANE: "{{ 'yes' if 'control_plane' in group_names else 'no' }}"
+    CNPL_0704_STATE: "{{ k8s_cluster_host_state }}"
+  register: k8s_cluster_node_state
+  changed_when: false
+  check_mode: false
+
+- name: 对照登记的节点对象与主机状态
+  ansible.builtin.assert:
+    that:
+      - k8s_cluster_node_state.stdout in ['fresh', 'joined']
+      - (k8s_cluster_node_state.stdout == 'joined') == (registered | length == 1)
+      - not registered or expected_internal_ip in (registered[0].status.addresses | selectattr('type', 'equalto', 'InternalIP') | list)
+      - not registered or (('node-role.kubernetes.io/control-plane' in registered[0].metadata.labels) == ('control_plane' in group_names))
+    fail_msg: "{{ inventory_hostname }} 的本地配置与 cp01 现有 API 节点登记不符，保留现场并停止。"
+    quiet: true
+  vars:
+    registered: "{{ hostvars.cp01.k8s_cluster_registered_nodes | selectattr('metadata.name', 'equalto', inventory_hostname) | list }}"
+    expected_internal_ip: {type: InternalIP, address: "{{ ansible_host }}"}
+
+- name: 已入群节点必须持有同一集群的 CA 与其 kubelet API 端点
+  ansible.builtin.command:
+    argv:
+      - kubectl
+      - --kubeconfig=/etc/kubernetes/kubelet.conf
+      - config
+      - view
+      - --raw
+      - --flatten
+      - --minify
+      - -o
+      - 'jsonpath={.clusters[0].cluster.server}{" "}{.clusters[0].cluster.certificate-authority-data}'
+  register: k8s_cluster_node_existing_kubeconfig
+  changed_when: false
+  check_mode: false
+  failed_when: >-
+    k8s_cluster_node_existing_kubeconfig.stdout.split() !=
+    [k8s_cluster_kubelet_api, hostvars.cp01.k8s_cluster_ca_before]
+  vars:
+    # kubeadm 1.35 uses its own API endpoint for each control plane kubelet.
+    k8s_cluster_kubelet_api: >-
+      https://{{ ansible_host if 'control_plane' in group_names else k8s_cluster_api_fqdn }}:6443
+  no_log: true
+  when: k8s_cluster_node_state.stdout == 'joined'
+
+- name: 核对已登记的 Ceph FSID、法定人数与 OSD 状态
+  ansible.builtin.command:
+    argv: [ceph, --conf, /etc/ceph/ceph.conf, status, --format, json]
+  register: k8s_cluster_ceph_status
+  changed_when: false
+  check_mode: false
+  when: inventory_hostname == 'storage01'
+
+- name: 断言 Ceph 延续 07-03 健康状态
+  ansible.builtin.assert:
+    that:
+      - ceph.fsid == k8s_cluster_ceph_fsid
+      - ceph.health.status == 'HEALTH_OK'
+      - ceph.quorum_names | sort == groups['storage_nodes'] | sort
+      - ceph.osdmap.num_osds == 3
+      - ceph.osdmap.num_up_osds == 3
+      - ceph.osdmap.num_in_osds == 3
+    quiet: true
+  vars:
+    ceph: "{{ k8s_cluster_ceph_status.stdout | from_json }}"
+  when: inventory_hostname == 'storage01'

@@ -1,0 +1,26 @@
+logging {
+  level  = "info"
+  format = "json"
+}
+
+prometheus.remote_write "prometheus" {
+  external_labels = {cluster = "pveprod"}
+
+  endpoint {
+    url            = "http://prometheus.observability.svc.cluster.local:9090/api/v1/write"
+    remote_timeout = "15s"
+    send_exemplars = true
+
+    queue_config {
+      min_shards = 1
+      max_shards = 2
+      capacity   = 6000
+    }
+  }
+
+  wal {
+    truncate_frequency = "5m"
+    min_keepalive_time = "2m"
+    max_keepalive_time = "15m"
+  }
+}

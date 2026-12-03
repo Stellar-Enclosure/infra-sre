@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+action=${1:-}
+previous=${2:-}
+[[ $action == fault || $action == repeat || $action == recover ]]
+[[ $previous =~ ^[a-f0-9]{40}$ ]]
+[[ $(hostname -s) == admin && $(id -un) == ops ]]
+export KUBECONFIG="$HOME/.kube/pveprod-07-04.conf"
+[[ $(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]]
+rollout=$(kubectl -n baseline-prod get rollout baseline-java -o json)
+jq -e '.spec.strategy.canary.steps[] | .analysis.templates[]? | .templateName == "baseline-java-prometheus"' <<<"$rollout" >/dev/null
+kubectl -n baseline-prod get analysistemplate baseline-java-prometheus -o name >/dev/null
+
+helper="$HOME/.local/state/cnpl/pveprod-11-automated/git-admin.py"
+state="$HOME/.local/state/cnpl/pveprod-12-demo"
+[[ -d $state && ! -L $state && $(stat -c '%u:%a' "$state") == "$(id -u):700" ]]
+gitops=$(mktemp -d "$state/drill-values.XXXXXXXX")
+python3 "$helper" gitops "$gitops" clone main
+jq -e '.rollout.analysis.enabled == true and ((.stage12 // {}) | has("releaseProbeFailure") | not)' \
+    "$gitops/values/prod/java.json" >/dev/null
+checkout=$(mktemp -d "$state/$action.XXXXXXXX")
+python3 "$helper" java "$checkout" clone master
+cd "$checkout"
+[[ $(git rev-parse HEAD) == "$previous" ]]
+git config user.name 'Platform Delivery'
+git config user.email platform-delivery@internal.egon.top
+values=chart/baseline-java/values.yaml
+current=$(cat RELEASE_VERSION)
+if [[ $action == fault ]]; then
+    [[ $current == v4 ]]
+    jq -e '.status.phase == "Healthy" and .status.currentPodHash == .status.stableRS' <<<"$rollout" >/dev/null
+    python3 - "$values" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+line = "  releaseProbeFailure: false\n"
+if text.count(line) != 1:
+    raise SystemExit("Expected the disabled release probe setting")
+path.write_text(text.replace(line, "  releaseProbeFailure: true\n"))
+PY
+    version=v5
+    message='Release Demo v5 with the guarded Stage 12 canary fault'
+elif [[ $action == repeat ]]; then
+    [[ $current == v5 ]]
+    jq -e '.status.abort == true' <<<"$rollout" >/dev/null
+    [[ $(git diff-tree --no-commit-id --name-only -r HEAD | LC_ALL=C sort) == $'RELEASE_VERSION\nchart/baseline-java/values.yaml' ]]
+    version=v6
+    message='Repeat the guarded Stage 12 canary fault with Demo v6'
+else
+    jq -e '.status.abort == true' <<<"$rollout" >/dev/null
+    case $current in
+        v5)
+            [[ $(git diff-tree --no-commit-id --name-only -r HEAD | LC_ALL=C sort) == $'RELEASE_VERSION\nchart/baseline-java/values.yaml' ]]
+            git revert --no-commit HEAD
+            version=v6
+            ;;
+        v6)
+            [[ $(git show HEAD^:RELEASE_VERSION) == v5 ]]
+            [[ $(git diff-tree --no-commit-id --name-only -r HEAD) == RELEASE_VERSION ]]
+            [[ $(git diff-tree --no-commit-id --name-only -r HEAD^ | LC_ALL=C sort) == $'RELEASE_VERSION\nchart/baseline-java/values.yaml' ]]
+            git revert --no-commit HEAD HEAD^
+            version=v7
+            ;;
+        *) exit 1 ;;
+    esac
+    message="Revert the Stage 12 canary fault and release Demo $version"
+fi
+printf '%s\n' "$version" >RELEASE_VERSION
+git diff --check HEAD
+git add -- "$values" RELEASE_VERSION
+git commit -m "$message"
+python3 "$helper" java "$checkout" push master

@@ -1,0 +1,16 @@
+---
+# k8s-node.yml: 步骤 07-02 十节点 Linux 基线、containerd 与 Kubernetes 前置组件初始化。
+- name: 初始化十台 Kubernetes 节点基线与容器运行时
+  hosts: k8s_nodes
+  gather_facts: true
+  become: true
+  serial: "{{ k8s_node_serial | default(5) }}"
+  roles:
+    - role: repo_client
+      tags: [repo_client]
+    - role: registry_client
+      tags: [registry_client]
+    - role: k8s_node
+      tags: [k8s_node]
+    - role: host_firewall
+      tags: [host_firewall]

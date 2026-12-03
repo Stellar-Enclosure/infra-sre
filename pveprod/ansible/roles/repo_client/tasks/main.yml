@@ -1,0 +1,134 @@
+---
+- name: 客户端私服 DNF/RPM 配置（Nexus 服务器仅在显式允许时切换）
+  when:
+    - repo_client_enabled | bool
+    - "(inventory_hostname != 'nexus') or (repo_client_allow_on_server | bool)"
+  block:
+    - name: 读取控制端受控 Nexus 只读凭据（未显式传参时）
+      ansible.builtin.slurp:
+        src: "{{ repo_client_password_file }}"
+      delegate_to: localhost
+      become: false
+      register: repo_client_secret_file
+      no_log: true
+      when: repo_client_password | default('') | length == 0
+
+    - name: 解析最终 Nexus 只读凭据
+      ansible.builtin.set_fact:
+        repo_client_effective_password: >-
+          {{
+            repo_client_password
+            if (repo_client_password | default('') | length > 0)
+            else ((repo_client_secret_file.content | b64decode) | trim)
+          }}
+      no_log: true
+
+    - name: 断言 Nexus 只读凭据非空
+      ansible.builtin.assert:
+        that:
+          - repo_client_effective_password | length > 0
+        fail_msg: "缺少 Nexus 只读凭据：请提供 repo_client_password 或在控制端准备 {{ repo_client_password_file }}"
+        quiet: true
+      no_log: true
+
+    - name: 分发 EPEL 10 GPG 公钥
+      ansible.builtin.copy:
+        src: RPM-GPG-KEY-EPEL-10
+        dest: /etc/pki/rpm-gpg/RPM-GPG-KEY-EPEL-10
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: 导入 Rocky 10 与 EPEL 10 GPG 公钥
+      ansible.builtin.rpm_key:
+        key: "{{ item }}"
+        state: present
+      loop:
+        - /etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-10
+        - /etc/pki/rpm-gpg/RPM-GPG-KEY-EPEL-10
+
+    - name: 分发 Docker CE 与 Kubernetes GPG 公钥
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "/etc/pki/rpm-gpg/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - RPM-GPG-KEY-Docker-CE
+        - RPM-GPG-KEY-Kubernetes
+      when: (repo_client_k8s_enabled | bool) or (repo_client_docker_enabled | bool)
+
+    - name: 按指纹导入 Docker CE 与 Kubernetes GPG 公钥
+      ansible.builtin.rpm_key:
+        key: "{{ item.key }}"
+        fingerprint: "{{ item.fp }}"
+        state: present
+      loop:
+        - key: /etc/pki/rpm-gpg/RPM-GPG-KEY-Docker-CE
+          fp: "{{ repo_client_docker_gpg_fingerprint }}"
+        - key: /etc/pki/rpm-gpg/RPM-GPG-KEY-Kubernetes
+          fp: "{{ repo_client_kubernetes_gpg_fingerprint }}"
+      when: (repo_client_k8s_enabled | bool) or (repo_client_docker_enabled | bool)
+
+    - name: 分发 GitLab CE 包签名 GPG 公钥
+      ansible.builtin.copy:
+        src: "{{ role_path }}/../gitlab_server/files/gitlab-package-CB947AD886C8E8FD.asc"
+        dest: /etc/pki/rpm-gpg/gitlab-package-CB947AD886C8E8FD.asc
+        owner: root
+        group: root
+        mode: "0644"
+      when: repo_client_gitlab_enabled | bool
+
+    - name: 分发 CentOS Storage SIG (Ceph) GPG 公钥
+      ansible.builtin.copy:
+        src: RPM-GPG-KEY-CentOS-SIG-Storage
+        dest: /etc/pki/rpm-gpg/RPM-GPG-KEY-CentOS-SIG-Storage
+        owner: root
+        group: root
+        mode: "0644"
+      when: repo_client_ceph_enabled | bool
+
+    - name: 按指纹导入 CentOS Storage SIG (Ceph) GPG 公钥
+      ansible.builtin.rpm_key:
+        key: /etc/pki/rpm-gpg/RPM-GPG-KEY-CentOS-SIG-Storage
+        fingerprint: "{{ repo_client_ceph_gpg_fingerprint }}"
+        state: present
+      when: repo_client_ceph_enabled | bool
+
+    - name: 创建上游源归档目录
+      ansible.builtin.file:
+        path: "{{ repo_client_archive_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: 渲染受控私服仓库配置 /etc/yum.repos.d/cnpl-private.repo
+      ansible.builtin.template:
+        src: cnpl-private.repo.j2
+        dest: /etc/yum.repos.d/cnpl-private.repo
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+      diff: false
+      register: repo_client_repo_file
+
+    - name: 归档私服配置之外的 DNF 源并保留每个历史内容版本
+      ansible.builtin.script: archive_repositories.py
+      args:
+        executable: /usr/bin/python3
+      environment:
+        CNPL_REPO_ARCHIVE_DIR: "{{ repo_client_archive_dir }}"
+      register: repo_client_archived
+      changed_when: repo_client_archived.rc == 0 and (repo_client_archived.stdout | from_json).changed | bool
+
+    - name: 刷新私服 DNF 元数据缓存
+      ansible.builtin.command: dnf -y -q --disablerepo='*' --enablerepo='cnpl-*' makecache
+      when: (repo_client_repo_file is changed) or (repo_client_archived is changed)
+      changed_when: false
+
+- name: 配置宿主机与构建环境的软件依赖客户端
+  ansible.builtin.include_tasks: build-clients.yml
+  when: repo_client_build_dependencies_enabled | bool

@@ -1,0 +1,88 @@
+# PVE 步骤 01 实测参数，验收依据见 ../records/01-pve-host/2026-11-24.md。
+verified_on: "2026-11-24"
+host:
+  name: ProdPVE92
+  fqdn: ProdPVE92.mgmt.internal.egon.top
+  operating_system: Debian GNU/Linux 13 (trixie)
+  pve_manager: "9.2.32"
+  running_kernel: 7.0.14-30-pve
+  subscription_status: notfound
+  guests: 0
+  management:
+    ssh:
+      user: root
+      port: 22
+      mac_alias: ProdPVE92
+      ed25519_fingerprint: "SHA256:+rASs3L8f89riV+ESecmerZYdgRqgSFwleAxd505YKY"
+    web:
+      user: root@pam
+      port: 8006
+      certificate_issuer: Proxmox VE cluster CA
+      datacenter_notes: ProdPVE92
+      node_shell_verified: true
+    provider_console:
+      ipmi_available: false
+      other_out_of_band: null
+  network:
+    uplink_bridge: vmbr0
+    uplink_interface: nic0
+    management_ipv4_cidr: 125.94.244.47/24
+    default_gateway_ipv4: 125.94.244.1
+    host_dns_ipv4:
+      - 114.114.114.114
+    link_speed_mbps: 1000
+    mtu: 1500
+    # 供应商交付口径，未实测链路限速或清洗能力。
+    provider_reported:
+      bandwidth_mbps: 50
+      downstream_mbps: 300
+      protection: 100G
+  cpu:
+    model: Intel Xeon Platinum 8259CL
+    sockets: 2
+    cores_per_socket: 24
+    physical_cores: 48
+    logical_cpus: 96
+    threads_per_core: 2
+    numa_nodes: 2
+    virtualization: VT-x
+    kvm_verified: true
+    x86_64_v3_supported: true
+  memory:
+    os_total_gib: 125.51
+    os_available_gib: 118.34
+    swap_gib: 8
+  disk:
+    device: /dev/sda
+    model: MTFDDAK960TCB
+    size_bytes: 960197124096
+    smart:
+      overall: PASSED
+      power_on_hours: 36662
+      reallocated_sectors: 1
+      pending_sectors: 0
+      offline_uncorrectable: 0
+  storage:
+    vm_images_id: local-lvm
+    local_files_id: local
+    pools:
+      local-lvm:
+        type: lvmthin
+        volume_group: pve
+        thin_pool: data
+        content: [images, rootdir]
+        available_gib: 757.79
+        data_percent: 0.00
+        metadata_percent: 0.25
+      local:
+        type: dir
+        path: /var/lib/vz
+        filesystem: ext4
+        content: [iso, vztmpl, backup, import]
+        available_gib: 83.08
+first_vm_batch:
+  count: 15
+  vcpus: 88
+  memory_gib: 186
+  system_disks_gib: 488
+  osd_disks_gib: 240

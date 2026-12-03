@@ -1,0 +1,436 @@
+---
+- name: 核对控制端已签发 Harbor 内部叶证书与私钥
+  ansible.builtin.stat:
+    path: "{{ harbor_server_pki_dir }}/{{ item }}"
+  loop:
+    - fullchain.crt
+    - server.key
+  delegate_to: localhost
+  become: false
+  register: harbor_server_cert_local
+
+- name: 断言内部证书材料存在
+  ansible.builtin.assert:
+    that:
+      - harbor_server_cert_local.results | map(attribute='stat.exists') | list is all
+    fail_msg: "缺少 Harbor 叶证书，请先在 admin 运行 ./scripts/manage-pki.sh issue {{ harbor_server_fqdn }} {{ ansible_host }} {{ harbor_server_public_fqdn }}"
+    quiet: true
+
+- name: 检查 2 GiB Swap 文件是否存在
+  ansible.builtin.stat:
+    path: /swapfile
+  register: harbor_server_swap_stat
+
+- name: 为 4 GiB 内存 Harbor 节点创建受控 Swap 文件（防护 Trivy 扫描峰值）
+  ansible.builtin.command: "{{ item }}"
+  loop:
+    - "dd if=/dev/zero of=/swapfile bs=1M count={{ harbor_server_swap_mb }}"
+    - "chmod 0600 /swapfile"
+    - "mkswap /swapfile"
+    - "swapon /swapfile"
+  when: not harbor_server_swap_stat.stat.exists
+
+- name: 持久化 /swapfile 至 /etc/fstab
+  ansible.posix.mount:
+    name: none
+    src: /swapfile
+    fstype: swap
+    opts: sw
+    passno: "0"
+    dump: "0"
+    state: present
+
+- name: 复制 Docker CE GPG 公钥
+  ansible.builtin.copy:
+    src: docker-ce.asc
+    dest: /etc/pki/rpm-gpg/RPM-GPG-KEY-Docker-CE
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: 按指纹导入 Docker CE GPG 公钥
+  ansible.builtin.rpm_key:
+    key: /etc/pki/rpm-gpg/RPM-GPG-KEY-Docker-CE
+    fingerprint: "{{ harbor_server_docker_gpg_fingerprint }}"
+
+- name: 通过 Nexus 配置服务所需 RPM 来源
+  ansible.builtin.include_role:
+    name: repo_client
+  when: repo_client_enabled | default(false) | bool
+
+- name: 配置 Docker CE RPM 仓库（严格校验 GPG 签名与 HTTPS）
+  ansible.builtin.yum_repository:
+    name: docker-ce-stable
+    description: Docker CE Stable - $basearch
+    baseurl: "{{ harbor_server_docker_repo_baseurl }}"
+    gpgcheck: true
+    repo_gpgcheck: false
+    gpgkey: file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Docker-CE
+    sslverify: true
+    enabled: true
+  when: not (repo_client_enabled | default(false) | bool)
+
+- name: 安装 Docker CE、Compose、Nginx 与前置工具
+  ansible.builtin.dnf:
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-buildx-plugin
+      - docker-compose-plugin
+      - container-selinux
+      - iptables-nft
+      - nginx
+      - policycoreutils-python-utils
+      - jq
+    state: present
+
+- name: 创建 Docker、Harbor 与证书目录
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /etc/docker, mode: "0755"}
+    - {path: /etc/systemd/system/docker.service.d, mode: "0755"}
+    - {path: "/etc/docker/certs.d/{{ harbor_server_fqdn }}", mode: "0755"}
+    - {path: "{{ harbor_server_install_dir }}", mode: "0700"}
+    - {path: "{{ harbor_server_data_dir }}", mode: "0755"}
+    - {path: /etc/pki/cnpl-harbor, mode: "0755"}
+    - {path: /etc/cnpl-harbor, mode: "0700"}
+
+- name: 开启 Docker 容器桥接所需的 IPv4 转发
+  ansible.posix.sysctl:
+    name: net.ipv4.ip_forward
+    value: "1"
+    sysctl_file: /etc/sysctl.d/90-cnpl-docker.conf
+    state: present
+    reload: true
+
+- name: 配置 Docker daemon（SELinux、nftables 后端、非冲突地址池与日志轮转）
+  ansible.builtin.template:
+    src: docker-daemon.json.j2
+    dest: /etc/docker/daemon.json
+    owner: root
+    group: root
+    mode: "0644"
+  notify: 重启 Docker 服务
+
+- name: 配置 Docker daemon 代理 drop-in
+  ansible.builtin.template:
+    src: docker-proxy.conf.j2
+    dest: /etc/systemd/system/docker.service.d/10-cnpl.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: 重启 Docker 服务
+
+- name: 配置 Docker 本机信任 Harbor 内部 CA
+  ansible.builtin.copy:
+    src: "{{ harbor_server_root_ca }}"
+    dest: "/etc/docker/certs.d/{{ harbor_server_fqdn }}/ca.crt"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: 校验 Docker daemon 配置语法
+  ansible.builtin.command: dockerd --validate --config-file /etc/docker/daemon.json
+  changed_when: false
+
+- name: 立即应用待处理的 Docker 服务变更
+  ansible.builtin.meta: flush_handlers
+
+- name: 确保 Docker 开机启动并运行
+  ansible.builtin.systemd_service:
+    name: docker
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: 复制 Harbor v{{ harbor_server_version }} 在线安装器并确保权限为 0600
+  ansible.builtin.copy:
+    src: "harbor-online-installer-v{{ harbor_server_version }}.tgz"
+    dest: "{{ harbor_server_install_dir }}/harbor-online-installer-v{{ harbor_server_version }}.tgz"
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: 校验 Harbor 在线安装器 SHA-256 摘要
+  ansible.builtin.stat:
+    path: "{{ harbor_server_install_dir }}/harbor-online-installer-v{{ harbor_server_version }}.tgz"
+    checksum_algorithm: sha256
+  register: harbor_server_installer_verify
+
+- name: 断言 Harbor 在线安装器 SHA-256 一致
+  ansible.builtin.assert:
+    that:
+      - harbor_server_installer_verify.stat.exists
+      - harbor_server_installer_verify.stat.checksum == harbor_server_installer_sha256
+    fail_msg: "Harbor 安装器 SHA-256 校验失败"
+    quiet: true
+
+- name: 解包 Harbor 安装脚本与官方配置模板
+  ansible.builtin.unarchive:
+    src: "{{ harbor_server_install_dir }}/harbor-online-installer-v{{ harbor_server_version }}.tgz"
+    dest: "{{ harbor_server_install_dir }}"
+    remote_src: true
+    extra_opts:
+      - --strip-components=1
+    creates: "{{ harbor_server_install_dir }}/harbor.yml.tmpl"
+
+- name: 下发内部 CA 签发的 Harbor TLS 证书链与私钥
+  ansible.builtin.copy:
+    src: "{{ harbor_server_pki_dir }}/{{ item.src }}"
+    dest: "/etc/pki/cnpl-harbor/{{ item.src }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {src: fullchain.crt, mode: "0644"}
+    - {src: server.key, mode: "0600"}
+  loop_control:
+    label: "{{ item.src }}"
+  register: harbor_server_cert_copy
+  diff: false
+  notify: 校验并重载 Nginx
+
+- name: 恢复 TLS 证书目录 SELinux 上下文
+  ansible.builtin.command: restorecon -RF /etc/pki/cnpl-harbor
+  changed_when: false
+
+- name: 读取控制端受控 Harbor 管理员与数据库凭据（若未显式传入）
+  ansible.builtin.slurp:
+    src: "/home/ops/.cnpl-secrets/{{ item }}"
+  delegate_to: localhost
+  become: false
+  loop:
+    - harbor-admin.password
+    - harbor-db.password
+  register: harbor_server_secret_files
+  no_log: true
+  when: (harbor_server_admin_password | default('') | length == 0) or (harbor_server_db_password | default('') | length == 0)
+
+- name: 解析最终 Harbor 管理员与数据库凭据
+  ansible.builtin.set_fact:
+    harbor_server_effective_admin_pw: >-
+      {{
+        harbor_server_admin_password
+        if (harbor_server_admin_password | default('') | length > 0)
+        else ((harbor_server_secret_files.results[0].content | b64decode) | trim)
+      }}
+    harbor_server_effective_db_pw: >-
+      {{
+        harbor_server_db_password
+        if (harbor_server_db_password | default('') | length > 0)
+        else ((harbor_server_secret_files.results[1].content | b64decode) | trim)
+      }}
+  no_log: true
+
+- name: 基于官方 harbor.yml.tmpl 幂等生成 /opt/cnpl-harbor/harbor.yml
+  ansible.builtin.shell: |
+    set -euo pipefail
+    python3 - <<'PY'
+    import os
+    from pathlib import Path
+
+    tmpl = Path("{{ harbor_server_install_dir }}/harbor.yml.tmpl").read_text(encoding="utf-8").splitlines()
+    admin_pw = os.environ["CNPL_HARBOR_ADMIN_PASSWORD"]
+    db_pw = os.environ["CNPL_HARBOR_DB_PASSWORD"]
+    out_lines = []
+    for line in tmpl:
+        if line.startswith("hostname:"):
+            out_lines.append("hostname: {{ harbor_server_fqdn }}")
+        elif line.startswith("  certificate:"):
+            out_lines.append("  certificate: /etc/pki/cnpl-harbor/fullchain.crt")
+        elif line.startswith("  private_key:"):
+            out_lines.append("  private_key: /etc/pki/cnpl-harbor/server.key")
+        elif line.startswith("harbor_admin_password:"):
+            out_lines.append(f'harbor_admin_password: "{admin_pw}"')
+        elif line.strip() == "password: root123":
+            out_lines.append(f'  password: "{db_pw}"')
+        elif line.startswith("data_volume:"):
+            out_lines.append("data_volume: {{ harbor_server_data_dir }}")
+        elif line.startswith("  http_proxy:"):
+            out_lines.append("  http_proxy: {{ harbor_server_proxy_url }}")
+        elif line.startswith("  https_proxy:"):
+            out_lines.append("  https_proxy: {{ harbor_server_proxy_url }}")
+        elif line.startswith("  no_proxy:"):
+            out_lines.append("  no_proxy: {{ harbor_server_no_proxy }}")
+        else:
+            out_lines.append(line)
+
+    out_lines.extend([
+        "",
+        "storage_service:",
+        "  ca_bundle: /etc/pki/ca-trust/source/anchors/cnpl-lab-root-ca.crt",
+    ])
+    if {{ harbor_server_metrics_enabled | bool | ternary('True', 'False') }}:
+        out_lines.extend(["", "metric:", "  enabled: true", "  port: 9090", "  path: /metrics"])
+    new_text = "\n".join(out_lines) + "\n"
+    dest = Path("{{ harbor_server_install_dir }}/harbor.yml")
+    if dest.exists() and dest.read_text(encoding="utf-8") == new_text:
+        print("CNPL_CHANGED=0")
+    else:
+        dest.write_text(new_text, encoding="utf-8")
+        os.chmod(dest, 0o600)
+        print("CNPL_CHANGED=1")
+    PY
+  environment:
+    CNPL_HARBOR_ADMIN_PASSWORD: "{{ harbor_server_effective_admin_pw }}"
+    CNPL_HARBOR_DB_PASSWORD: "{{ harbor_server_effective_db_pw }}"
+  register: harbor_server_yml_gen
+  changed_when: "'CNPL_CHANGED=1' in harbor_server_yml_gen.stdout"
+  no_log: true
+
+- name: 部署 Compose 端口覆盖（proxy 仅绑定 127.0.0.1:8443）
+  ansible.builtin.template:
+    src: compose.cnpl.yml.j2
+    dest: "{{ harbor_server_install_dir }}/compose.cnpl.yml"
+    owner: root
+    group: root
+    mode: "0600"
+  register: harbor_server_compose_override
+  notify: 重启 Harbor 服务
+
+- name: 预先拉取 Harbor prepare 镜像（带重试）
+  ansible.builtin.command: "docker pull goharbor/prepare:v{{ harbor_server_version }}"
+  register: harbor_server_prepare_pull
+  until: harbor_server_prepare_pull.rc == 0
+  retries: 5
+  delay: 5
+  changed_when: "'Downloaded newer image' in harbor_server_prepare_pull.stdout"
+
+- name: 执行官方 prepare 生成 Harbor Compose 编排与配置
+  ansible.builtin.shell: |
+    set -euo pipefail
+    cd "{{ harbor_server_install_dir }}"
+    sha256sum harbor.yml /etc/pki/cnpl-harbor/fullchain.crt /etc/pki/cnpl-harbor/server.key /etc/pki/ca-trust/source/anchors/cnpl-lab-root-ca.crt | awk '{print $1}' > .cnpl-prepared.sha256.new
+    if [[ ! -f .cnpl-prepared.sha256 ]] || ! cmp -s .cnpl-prepared.sha256.new .cnpl-prepared.sha256 || [[ ! -f docker-compose.yml ]]; then
+      ./prepare {% if harbor_server_with_trivy %}--with-trivy{% endif %} >/var/log/cnpl-harbor-prepare.log 2>&1
+      chmod 0600 docker-compose.yml
+      semanage fcontext -a -t container_file_t "{{ harbor_server_data_dir }}(/.*)?" >/dev/null 2>&1 || true
+      semanage fcontext -a -t container_file_t "{{ harbor_server_install_dir }}(/.*)?" >/dev/null 2>&1 || true
+      restorecon -RF "{{ harbor_server_data_dir }}" "{{ harbor_server_install_dir }}"
+      mv -f .cnpl-prepared.sha256.new .cnpl-prepared.sha256
+      chmod 0600 .cnpl-prepared.sha256
+      echo "CNPL_CHANGED=1"
+    else
+      rm -f .cnpl-prepared.sha256.new
+      echo "CNPL_CHANGED=0"
+    fi
+  register: harbor_server_prepare
+  changed_when: "'CNPL_CHANGED=1' in harbor_server_prepare.stdout"
+  notify: 重启 Harbor 服务
+  async: 600
+  poll: 10
+
+- name: 逐个拉取 Harbor v{{ harbor_server_version }} 组件镜像（含超时与重试保护）
+  ansible.builtin.shell: |
+    set -euo pipefail
+    changed=0
+    for img in $(docker compose -f docker-compose.yml -f compose.cnpl.yml config --images); do
+      if ! docker image inspect "$img" >/dev/null 2>&1; then
+        ok=0
+        for attempt in 1 2 3 4 5; do
+          if timeout 300 docker pull "$img"; then
+            ok=1
+            changed=1
+            break
+          fi
+          sleep 5
+        done
+        if [[ "$ok" -ne 1 ]]; then
+          echo "Failed to pull $img after 5 attempts" >&2
+          exit 1
+        fi
+      fi
+    done
+    echo "CNPL_CHANGED=$changed"
+  args:
+    chdir: "{{ harbor_server_install_dir }}"
+  register: harbor_server_pull
+  changed_when: "'CNPL_CHANGED=1' in harbor_server_pull.stdout"
+  async: 1800
+  poll: 15
+
+- name: 部署 Harbor systemd 服务单元
+  ansible.builtin.template:
+    src: cnpl-harbor.service.j2
+    dest: /etc/systemd/system/cnpl-harbor.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: harbor_server_unit
+  notify:
+    - 重新加载 systemd
+    - 重启 Harbor 服务
+
+- name: 查询 Nginx 反向代理 SELinux boolean
+  ansible.builtin.command: getsebool httpd_can_network_connect
+  register: harbor_server_nginx_sebool
+  changed_when: false
+
+- name: 允许 Nginx 代理访问本地 Harbor proxy
+  ansible.builtin.command: setsebool -P httpd_can_network_connect 1
+  when: "'--> off' in harbor_server_nginx_sebool.stdout"
+
+- name: 渲染本机 Nginx HTTP/2 反向代理配置
+  ansible.builtin.template:
+    src: nginx-harbor.conf.j2
+    dest: /etc/nginx/conf.d/cnpl-harbor.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: 校验并重载 Nginx
+
+- name: 立即执行待处理的 Harbor 与 Nginx 变更
+  ansible.builtin.meta: flush_handlers
+
+- name: 确保 Harbor 与 Nginx 开机启动并运行
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop:
+    - cnpl-harbor
+    - nginx
+
+- name: 等待 Harbor HTTPS 健康接口就绪
+  ansible.builtin.uri:
+    url: "https://{{ harbor_server_fqdn }}/api/v2.0/health"
+    validate_certs: true
+    use_proxy: false
+    return_content: true
+    status_code: 200
+  register: harbor_server_health
+  until: harbor_server_health.status == 200 and (harbor_server_health.json.status | default('')) == 'healthy'
+  retries: 60
+  delay: 5
+
+- name: 幂等初始化 Harbor 项目与最小权限机器人账号
+  ansible.builtin.script: configure_harbor.py
+  environment:
+    CNPL_HARBOR_ADMIN_PASSWORD: "{{ harbor_server_effective_admin_pw }}"
+  args:
+    executable: python3
+  register: harbor_server_api_config
+  changed_when: "(harbor_server_api_config.stdout | from_json).changed | bool"
+  no_log: true
+
+- name: 同步 Harbor 机器人凭据至控制端受控目录（不写入 Git）
+  ansible.builtin.fetch:
+    src: /etc/cnpl-harbor/robots.json
+    dest: /home/ops/.cnpl-secrets/harbor-robots.json
+    flat: true
+  no_log: true
+
+- name: 确保控制端 Harbor 机器人凭据权限为 0600
+  ansible.builtin.file:
+    path: /home/ops/.cnpl-secrets/harbor-robots.json
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+  no_log: true

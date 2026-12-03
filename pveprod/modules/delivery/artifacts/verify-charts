@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+[[ "$(hostname -s)" == admin && "$HOME" == /home/ops ]]
+
+registry=harbor.k8s.internal.egon.top
+artifact_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+export registry scratch
+
+python3 - <<'PY'
+import base64
+import json
+import os
+from pathlib import Path
+
+robots = json.loads((Path.home() / ".cnpl-secrets/stage11-harbor-robots.json").read_text())
+for name in ("platform-argocd", "platform-runner"):
+    record = robots[name]
+    auth = base64.b64encode(f"{record['name']}:{record['secret']}".encode()).decode()
+    data = {"auths": {os.environ["registry"]: {"auth": auth}}}
+    (Path(os.environ["scratch"]) / f"{name}.json").write_text(json.dumps(data))
+PY
+
+shopt -s nullglob
+while IFS=$'\t' read -r name version upstream archive manifest; do
+    [[ -n "$name" && "$name" != \#* ]] || continue
+    account=platform-argocd
+    if [[ "$name" == gitlab-runner ]]; then account=platform-runner; fi
+    export HELM_REGISTRY_CONFIG="$scratch/$account.json"
+    repo="$registry/stage11-platform/charts/$name"
+    actual=$(skopeo inspect --authfile "$HELM_REGISTRY_CONFIG" --raw "docker://$repo:$version" | sha256sum)
+    [[ "sha256:${actual%% *}" == "$manifest" ]]
+    mkdir "$scratch/$name"
+    helm pull "oci://$repo@$manifest" --destination "$scratch/$name"
+    archived_charts=("$scratch/$name/"*.tgz)
+    (( ${#archived_charts[@]} == 1 ))
+    actual=$(sha256sum "${archived_charts[0]}")
+    [[ "${actual%% *}" == "$archive" ]]
+    printf 'Verified %s:%s@%s archive sha256:%s\n' "$repo" "$version" "$manifest" "$archive"
+done < "$artifact_dir/charts.tsv"

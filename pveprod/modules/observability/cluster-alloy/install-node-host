@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+
+[[ $EUID -eq 0 && $(getenforce) == Enforcing ]]
+[[ $1 =~ ^(cp0[1-3]|infra0[1-2]|storage0[1-3]|worker0[1-2])$ && $(hostname -s) == "$1" ]]
+[[ $(getent group systemd-journal | cut -d: -f3) == 190 ]]
+base=/var/lib/cnpl-stage12-alloy
+wal="$base/wal"
+image="$base/wal.ext4"
+unit=$(systemd-escape --path --suffix=mount "$wal")
+[[ ! -L $base && ! -L $wal && ! -L $image ]]
+install -d -m 0750 -o root -g root "$base" "$base/metrics"
+if ! mountpoint -q "$wal"; then
+    install -d -m 0750 -o root -g root "$wal"
+fi
+
+if [[ ! -e $image ]]; then
+    temporary=$(mktemp "$base/wal.XXXXXXXX.ext4")
+    trap 'rm -f -- "$temporary"' EXIT
+    fallocate -l 268435456 "$temporary"
+    [[ -f $temporary && ! -L $temporary ]]
+    mkfs.ext4 -q -F -m 0 -L cnpl-stage12-wal "$temporary"
+    mv -T -- "$temporary" "$image"
+fi
+[[ -f $image && $(stat -c '%u:%a:%s' "$image") == 0:600:268435456 ]]
+[[ $(blkid -p -s LABEL -o value "$image") == cnpl-stage12-wal ]]
+
+module_sha=$(sha256sum cnpl_stage12_node_agent.cil | awk '{print $1}')
+if [[ ! -f $base/selinux.sha256 || $(cat "$base/selinux.sha256") != "$module_sha" ]] ||
+   ! semodule -l | awk '$1 == "cnpl_stage12_node_agent" {found=1} END {exit !found}'; then
+    semodule -i /usr/share/udica/templates/base_container.cil cnpl_stage12_node_agent.cil
+    printf '%s\n' "$module_sha" > "$base/selinux.sha256"
+fi
+pattern='/var/lib/cnpl-stage12-alloy(/metrics(/.*)?)?'
+if ! semanage fcontext -l -C | awk -v p="$pattern" '$1 == p && $NF ~ /:container_file_t:/ {found=1} END {exit !found}'; then
+    semanage fcontext -a -t container_file_t "$pattern"
+fi
+restorecon "$base"
+restorecon -R "$base/metrics"
+install -d -m 0755 /usr/local/libexec/cnpl-stage12-alloy
+install -m 0755 node-os-metrics /usr/local/libexec/cnpl-stage12-alloy/node-os-metrics
+
+cat >"/etc/systemd/system/$unit" <<UNIT
+[Unit]
+Description=Stage 12 Alloy persistent 256 MiB WAL filesystem
+Before=kubelet.service
+
+[Mount]
+What=$image
+Where=$wal
+Type=ext4
+Options=loop,nodev,nosuid,noexec,context=system_u:object_r:container_file_t:s0
+
+[Install]
+WantedBy=local-fs.target
+UNIT
+cat >/etc/systemd/system/cnpl-stage12-node-os.service <<'UNIT'
+[Unit]
+Description=Stage 12 host root filesystem and NIC counters
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/cnpl-stage12-alloy/node-os-metrics
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/cnpl-stage12-alloy/metrics
+ProtectHome=yes
+PrivateTmp=yes
+UNIT
+cat >/etc/systemd/system/cnpl-stage12-node-os.timer <<'UNIT'
+[Unit]
+Description=Refresh Stage 12 node filesystem and NIC counters
+
+[Timer]
+OnBootSec=10s
+OnUnitActiveSec=30s
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target
+UNIT
+restorecon "/etc/systemd/system/$unit" /etc/systemd/system/cnpl-stage12-node-os.{service,timer} \
+    /usr/local/libexec/cnpl-stage12-alloy/node-os-metrics
+systemd-analyze verify "/etc/systemd/system/$unit" /etc/systemd/system/cnpl-stage12-node-os.{service,timer}
+systemctl daemon-reload
+systemctl enable --now "$unit"
+source=$(findmnt --mountpoint "$wal" -nr -o SOURCE)
+[[ $source == /dev/loop* && $(losetup -n -O BACK-FILE "$source") == "$image" ]]
+chown 473:473 "$wal"
+chmod 0750 "$wal"
+# The pod also mounts this File, which exists only inside the capped filesystem.
+# A missing mount therefore stops startup rather than spilling WAL to host root.
+install -m 0444 /dev/null "$wal/.cnpl-mount-ready"
+systemctl start cnpl-stage12-node-os.service
+systemctl enable --now cnpl-stage12-node-os.timer
+findmnt --mountpoint "$wal" -nr -o SOURCE,TARGET,FSTYPE,SIZE

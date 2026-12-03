@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "$0")"
+export KUBECONFIG="$HOME/.kube/pveprod-07-04.conf"
+
+[[ $(hostname -s) == admin && $(id -un) == ops ]]
+[[ $(kubectl get ns kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]]
+[[ $# == 1 && ( $1 == check || $1 == apply ) ]]
+
+state="$HOME/.local/state/cnpl/pveprod-07-06"
+chart="$state/b0b04698c88e44135aff92571e5b7af53f8dc3da5770ca2e14ee36b28a0ebf1a/metallb-0.16.2.tgz"
+printf '%s  %s\n' 96667a810bdf9b9d1e6d320af16a4e66c63ba56301bc21005e645cd7a1c298a4 "$chart" |
+    sha256sum --check --status
+ca="$HOME/.cnpl-pki/root/ca.crt"
+private="$HOME/.cnpl-secrets/stage12-metallb-metrics"
+kube=(kubectl --request-timeout=20s)
+release=(helm -n metallb-system)
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+revision=$("${release[@]}" history metallb -o json |
+    jq -er 'last | select(.chart == "metallb-0.16.2" and .status == "deployed") | .revision')
+"${release[@]}" get values metallb -o yaml >"$scratch/current.yaml"
+
+health() {
+    [[ $(sudo -n ceph health) == HEALTH_OK ]] || return 1
+    [[ $("${kube[@]}" -n cnpl-0801 get gateway internal -o jsonpath='{.status.addresses[0].value}') == 172.22.92.201 ]] || return 1
+    for host in grafana dashboard; do
+        curl -fsSL --max-time 8 --cacert "$ca" -o /dev/null "https://$host.k8s.internal.egon.top/" || return 1
+    done
+}
+
+health
+"${release[@]}" template metallb "$chart" --kube-version v1.35.10 -f "$scratch/current.yaml" >"$scratch/before.yaml"
+"${release[@]}" template metallb "$chart" --kube-version v1.35.10 \
+    -f "$scratch/current.yaml" -f metallb-metrics.yaml >"$scratch/after.yaml"
+
+python3 - "$scratch/before.yaml" "$scratch/after.yaml" <<'PY'
+import sys
+import yaml
+
+def objects(path):
+    with open(path) as file:
+        docs = [doc for doc in yaml.safe_load_all(file) if doc and "kind" in doc]
+    return {(doc["kind"], doc["metadata"]["name"]): doc for doc in docs}
+
+before, after = map(objects, sys.argv[1:])
+for role, kind in (("controller", "Deployment"), ("speaker", "DaemonSet")):
+    selected = kind, f"metallb-{role}"
+    spec = after[selected]["spec"]["template"]["spec"]
+    container, = [c for c in spec["containers"] if c["name"] == role]
+    assert ".internal.egon.top/" in container["image"] and "@sha256:" in container["image"]
+    assert any(v["name"] == "metrics-certs" and v["secret"]["secretName"] == f"stage12-metallb-{role}-tls"
+               for v in spec["volumes"])
+    prior = before[selected]["spec"]["template"]["spec"]
+    if not any(v["name"] == "metrics-certs" for v in prior["volumes"]):
+        container["args"].remove("--metrics-cert-dir=/etc/metrics")
+        container["volumeMounts"] = [m for m in container["volumeMounts"] if m["name"] != "metrics-certs"]
+        spec["volumes"] = [v for v in spec["volumes"] if v["name"] != "metrics-certs"]
+assert before == after, "Unexpected change to MetalLB rendering"
+print("Locked chart render only adds the two metrics TLS certificates")
+PY
+
+[[ $1 == apply ]] || exit 0
+mkdir -p -m 0700 "$private"
+[[ ! -L $private && $(stat -c '%u:%a' "$private") == "$(id -u):700" ]]
+for role in controller speaker; do
+    host="stage12-metallb-$role.svc.internal.egon.top"
+    folder="$private/$role"
+    mkdir -p -m 0700 "$folder"
+    [[ ! -L $folder && $(stat -c '%u:%a' "$folder") == "$(id -u):700" ]]
+    if [[ ! -f $folder/tls.crt || ! -f $folder/tls.key ]] ||
+       ! openssl x509 -checkend 1209600 -noout -in "$folder/tls.crt" >/dev/null; then
+        openssl req -new -newkey rsa:2048 -nodes -subj "/CN=$host" \
+          -keyout "$scratch/leaf.key" -out "$scratch/leaf.csr" >/dev/null 2>&1
+        printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:%s\n' "$host" >"$scratch/ext"
+        openssl x509 -req -in "$scratch/leaf.csr" -CA "$ca" -CAkey "${ca%.crt}.key" \
+          -set_serial "0x$(openssl rand -hex 16)" -days 180 -extfile "$scratch/ext" -out "$scratch/leaf.crt"
+        install -m 0600 "$scratch/leaf.key" "$folder/tls.key"
+        install -m 0600 "$scratch/leaf.crt" "$folder/tls.crt"
+    fi
+    openssl verify -CAfile "$ca" -purpose sslserver -verify_hostname "$host" "$folder/tls.crt"
+    diff -q <(openssl x509 -in "$folder/tls.crt" -pubkey -noout) <(openssl pkey -in "$folder/tls.key" -pubout)
+    "${kube[@]}" -n metallb-system create secret tls "stage12-metallb-$role-tls" \
+        --cert="$folder/tls.crt" --key="$folder/tls.key" --dry-run=client -o json |
+        "${kube[@]}" apply --server-side --field-manager=cnpl-stage12-metallb -f - -o name
+done
+if cmp -s "$scratch/before.yaml" "$scratch/after.yaml"; then
+    exit 0
+fi
+
+"${release[@]}" upgrade metallb "$chart" -f "$scratch/current.yaml" -f metallb-metrics.yaml \
+    --rollback-on-failure --timeout 4m
+if ! "${kube[@]}" -n metallb-system rollout status deployment/metallb-controller --timeout=180s ||
+   ! "${kube[@]}" -n metallb-system rollout status daemonset/metallb-speaker --timeout=180s ||
+   ! health; then
+    "${release[@]}" rollback metallb "$revision" --wait --timeout 4m
+    health
+    exit 1
+fi
+printf 'MetalLB controller and two speakers ready with the original Gateway VIP\n'

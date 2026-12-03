@@ -1,0 +1,30 @@
+---
+harbor_server_version: "2.15.5"
+harbor_server_installer_url: "https://github.com/goharbor/harbor/releases/download/v{{ harbor_server_version }}/harbor-online-installer-v{{ harbor_server_version }}.tgz"
+harbor_server_installer_sha256: "6b3aa89c868d975549be7dad7238bf1f674fc248711a0913b42d65832f589b7d"
+harbor_server_install_dir: /opt/cnpl-harbor
+harbor_server_data_dir: /data
+
+harbor_server_fqdn: harbor.k8s.internal.egon.top
+harbor_server_public_fqdn: harbor.egon.top
+harbor_server_pki_dir: "/home/ops/.cnpl-pki/issued/{{ harbor_server_fqdn }}"
+harbor_server_root_ca: "{{ playbook_dir }}/../files/pki/cnpl-lab-root-ca.crt"
+
+harbor_server_docker_repo_baseurl: "https://mirrors.nju.edu.cn/docker-ce/linux/rhel/10/x86_64/stable/"
+harbor_server_docker_gpg_fingerprint: "060A61C51B558A7F742B77AAC52FEB6B621E9F35"
+
+harbor_server_proxy_url: "http://172.22.92.1:7890"
+harbor_server_no_proxy: "127.0.0.1,localhost,.internal.egon.top,.cluster.local,172.22.92.0/24,10.244.0.0/16,192.168.20.0/24"
+harbor_server_with_trivy: true
+harbor_server_trivy_db_repo: "ghcr.nju.edu.cn/aquasecurity/trivy-db"
+harbor_server_trivy_java_db_repo: "ghcr.nju.edu.cn/aquasecurity/trivy-java-db"
+harbor_server_swap_mb: 2048
+
+harbor_server_admin_password: ""
+harbor_server_db_password: ""
+harbor_server_trusted_proxies:
+  - 172.22.92.1/32
+
+# Stage 12 native metrics stay behind the host loopback interface.
+harbor_server_metrics_enabled: true
+harbor_server_exporter_image: harbor.k8s.internal.egon.top/stage12-observability/harbor-exporter@sha256:8f220ec6a6985d2febbf1b8a3ea4b01fe8f4e2819e8e8dae8f3daef9935d2270

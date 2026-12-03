@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+host=argocd.k8s.internal.egon.top
+registry=harbor.k8s.internal.egon.top
+ca="$HOME/.cnpl-pki/root/ca.crt"
+private="$HOME/.cnpl-secrets/stage11-argocd"
+robots="$HOME/.cnpl-secrets/stage11-harbor-robots.json"
+export KUBECONFIG="$HOME/.kube/pveprod-07-04.conf"
+export PATH="$HOME/.local/bin:$PATH"
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+kube() { kubectl --request-timeout=20s "$@"; }
+apply() { kube apply --server-side --field-manager cnpl-stage11-argocd "$@"; }
+check_target() {
+    [[ $(hostname -s) == admin ]] || die 'Run on the registered admin VM.'
+    [[ $(kube get namespace kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]] ||
+        die 'Unexpected kube-system UID.'
+    [[ $(kube -n cnpl-0801 get gateway internal -o jsonpath='{.status.addresses[0].value}') == 172.22.92.201 ]] ||
+        die 'Unexpected Gateway address.'
+}
+
+configure_listener() {
+    local action=$1 current patch attempt
+    for attempt in 1 2 3; do
+        current=$(kube -n cnpl-0801 get gateway internal -o json)
+        patch=$(jq -c --arg action "$action" --slurpfile desired "$here/listener.json" '
+          . as $gateway |
+          .spec.listeners | to_entries | map(select(.value.name == $desired[0].name)) as $matches |
+          if ($matches|length) > 1 then error("Duplicate Argo CD listeners")
+          elif ($matches|length) == 1 and $matches[0].value.hostname != $desired[0].hostname
+            then error("Unexpected Argo CD listener hostname")
+          elif $action == "add" and ($matches|length) == 0
+            then [{op:"add",path:"/spec/listeners/-",value:$desired[0]}]
+          elif $action == "add" and $matches[0].value != $desired[0]
+            then [{op:"replace",path:("/spec/listeners/"+($matches[0].key|tostring)),value:$desired[0]}]
+          elif $action == "remove" and ($matches|length) == 1
+            then [{op:"remove",path:("/spec/listeners/"+($matches[0].key|tostring))}]
+          else [] end |
+          if length > 0 then [{op:"test",path:"/metadata/resourceVersion",value:$gateway.metadata.resourceVersion}] + . else . end
+        ' <<< "$current")
+        [[ $patch != '[]' ]] || return 0
+        if kube -n cnpl-0801 patch gateway internal --type=json --patch "$patch" --dry-run=server -o name &&
+           kube -n cnpl-0801 patch gateway internal --type=json --patch "$patch"; then return 0; fi
+        sleep 1
+    done
+    die 'Gateway listener patch did not apply.'
+}
+
+install_certificate() {
+    local ns=$1 secret=$2 common_name=$3 alternatives=$4
+    local leaf="$private/$secret"
+    local -a cert_args=(--from-file="tls.crt=$leaf.crt" --from-file="tls.key=$leaf.key" --from-file="ca.crt=$ca")
+    if [[ ! -f "$leaf.crt" ]] || ! openssl x509 -in "$leaf.crt" -checkend 1209600 -noout >/dev/null; then
+        openssl req -new -newkey rsa:2048 -nodes -keyout "$leaf.key" -out "$scratch/request.csr" \
+          -subj "/CN=$common_name" >/dev/null 2>&1
+        printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=%s\n' \
+          "$alternatives" > "$scratch/leaf.cnf"
+        openssl x509 -req -in "$scratch/request.csr" -CA "$ca" -CAkey "${ca%.crt}.key" \
+          -set_serial "0x$(openssl rand -hex 16)" -days 180 -extfile "$scratch/leaf.cnf" -out "$leaf.crt"
+    fi
+    openssl verify -CAfile "$ca" -purpose sslserver -verify_hostname "$common_name" "$leaf.crt"
+    diff -q <(openssl x509 -in "$leaf.crt" -pubkey -noout) <(openssl pkey -in "$leaf.key" -pubout)
+    kube -n "$ns" create secret generic "$secret" --type=kubernetes.io/tls "${cert_args[@]}" --dry-run=client -o json | apply -f -
+}
+
+install_secrets() {
+    local files
+    mkdir -p -m 700 "$private"
+    files=$(stat -c '%u:%a' "$private")
+    [[ $files == "$(id -u):700" && ! -L "$private" ]] || die 'Expected protected Argo CD credential directory.'
+    if [[ ! -e "$private/admin.password" ]]; then
+        printf '%s' "$(openssl rand -base64 36)" > "$private/admin.password"
+    fi
+    if [[ ! -e "$private/redis.password" ]]; then
+        printf '%s' "$(openssl rand -hex 32)" > "$private/redis.password"
+    fi
+    kube -n argocd create secret generic argocd-redis --from-file="auth=$private/redis.password" --dry-run=client -o json | apply -f -
+    if ! kube -n argocd get secret argocd-secret -o name --ignore-not-found | grep -q .; then
+        PYTHONWARNINGS=ignore::DeprecationWarning python3 - "$private/admin.password" <<'PY' > "$scratch/admin.hash"
+import crypt
+import pathlib
+import sys
+
+password = pathlib.Path(sys.argv[1]).read_text()
+digest = crypt.crypt(password, crypt.mksalt(crypt.METHOD_BLOWFISH, rounds=4096))
+if not digest or not digest.startswith(("$2a$", "$2b$", "$2y$")):
+    sys.exit("bcrypt unavailable on admin")
+sys.stdout.write(digest)
+PY
+        printf '%s' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$scratch/password-mtime"
+        kube -n argocd create secret generic argocd-secret --from-file="admin.password=$scratch/admin.hash" \
+            --from-file="admin.passwordMtime=$scratch/password-mtime"
+    fi
+    install_certificate argocd argocd-server-tls argocd-server.argocd.svc.cluster.local 'DNS:argocd-server,DNS:argocd-server.argocd.svc,DNS:argocd-server.argocd.svc.cluster.local'
+    install_certificate argocd argocd-repo-server-tls argocd-repo-server 'DNS:argocd-repo-server,DNS:argocd-repo-server.argocd.svc,DNS:argocd-repo-server.argocd.svc.cluster.local'
+    install_certificate argocd argocd-redis-tls argocd-redis 'DNS:argocd-redis,DNS:argocd-redis.argocd.svc,DNS:argocd-redis.argocd.svc.cluster.local'
+    install_certificate argocd argocd-management-edge-tls "$host" "DNS:$host"
+    install_certificate cnpl-0801 argocd-stage11-gateway-tls "$host" "DNS:$host"
+    kube -n argocd create cm argocd-tls-certs-cm --from-file="gitlab.svc.internal.egon.top=$ca" \
+      --from-file="$registry=$ca" --dry-run=client -o json | apply -f -
+    kube -n argocd create cm argocd-internal-ca --from-file="ca.crt=$ca" --dry-run=client -o json | apply -f -
+}
+
+install_registries() {
+    jq -ce --arg host "$registry" '
+      .["platform-argocd"] | {auths:{($host):{username:.name,password:.secret,auth:((.name+":"+.secret)|@base64)}}}
+    ' "$robots" > "$scratch/docker.json"
+    kube -n argocd create secret generic harbor-stage11-argocd --type=kubernetes.io/dockerconfigjson \
+      --from-file=".dockerconfigjson=$scratch/docker.json" --dry-run=client -o json | apply -f -
+    local name key project url
+    for key in java-argocd spa-argocd; do
+        case "$key" in
+            java-argocd) name=oci-baseline-java; project=baseline; url="oci://$registry/baseline-java/charts/" ;;
+            spa-argocd) name=oci-baseline-spa; project=baseline; url="oci://$registry/baseline-spa/charts/" ;;
+        esac
+        jq -ce --arg key "$key" --arg name "$name" --arg url "$url" --arg project "$project" '
+          .[$key] | {apiVersion:"v1",kind:"Secret",metadata:{name:$name,namespace:"argocd",labels:{"argocd.argoproj.io/secret-type":"repo-creds"}},
+          stringData:{type:"oci",url:$url,project:$project,username:.name,password:.secret}}
+        ' "$robots" | apply -f -
+    done
+}
+
+install_chart() {
+    local lock=$1 chart digest argocd redis edge archive
+    chart=$(jq -er .chart "$lock")
+    [[ $chart =~ ^oci://harbor\.k8s\.internal\.egon\.top/stage11-platform/charts/argo-cd@sha256:[0-9a-f]{64}$ ]] ||
+        die 'Expected a digest-pinned Argo CD chart from the registered Harbor project.'
+    argocd=$(jq -er .argocd "$lock")
+    redis=$(jq -er .redis "$lock")
+    edge=$(jq -er .edge "$lock")
+    for image in "$argocd" "$redis" "$edge"; do
+        [[ $image =~ ^harbor\.k8s\.internal\.egon\.top/stage11-platform/[^/:]+:[^@]+@sha256:[0-9a-f]{64}$ ]] ||
+            die 'Expected a digest-pinned Harbor image with the chart-compatible repository:tag form.'
+    done
+
+    export HELM_REGISTRY_CONFIG="$scratch/registry.json"
+    jq -er '.["platform-argocd"].secret' "$robots" | helm registry login "$registry" \
+      --username "$(jq -er '.["platform-argocd"].name' "$robots")" --password-stdin --ca-file "$ca"
+    helm pull "$chart" --destination "$scratch" --ca-file "$ca"
+    archive=$(find "$scratch" -maxdepth 1 -name '*.tgz' -type f)
+    [[ -f "$archive" ]] || die 'Expected a single Argo CD chart archive.'
+    digest=$(jq -er .packageSha256 "$lock")
+    printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
+    jq -n --arg argo "$argocd" --arg redis "$redis" '
+      def repository: split(":")[0];
+      def tag: sub("^[^:]+:";"");
+      {global:{image:{repository:($argo|repository),tag:($argo|tag)}},
+       redis:{image:{repository:($redis|repository),tag:($redis|tag)}}}
+    ' > "$scratch/images.json"
+    helm lint "$archive" -f "$here/values.yaml" -f "$scratch/images.json"
+    helm template argocd "$archive" -n argocd -f "$here/values.yaml" -f "$scratch/images.json" > "$scratch/rendered.yaml"
+    awk '/^ +image: / {gsub(/"/, "", $2); print $2}' "$scratch/rendered.yaml" | sort -u > "$scratch/rendered-images"
+    printf '%s\n' "$argocd" "$redis" | sort -u | diff - "$scratch/rendered-images"
+    helm upgrade --install argocd "$archive" --namespace argocd -f "$here/values.yaml" -f "$scratch/images.json" \
+      --wait --timeout 6m
+    kube -n argocd patch appproject default --type=merge \
+      --patch '{"spec":{"sourceRepos":[],"destinations":[],"clusterResourceWhitelist":[],"namespaceResourceBlacklist":[{"group":"*","kind":"*"}]}}'
+    deploy_edge "$edge"
+}
+
+deploy_edge() {
+    local edge=$1
+    [[ $edge =~ ^harbor\.k8s\.internal\.egon\.top/stage11-platform/[^/:]+:[^@]+@sha256:[0-9a-f]{64}$ ]] ||
+        die 'Expected a digest-pinned edge image from Harbor.'
+    kube -n argocd create cm argocd-management-edge --from-file="nginx.conf=$here/edge.conf" --dry-run=client -o json | apply -f -
+    local edge_config_hash
+    edge_config_hash=$(cat "$here/edge.conf" "$private/argocd-management-edge-tls.crt" "$ca" | sha256sum)
+    sed -e "s|__EDGE_IMAGE__|$edge|" -e "s|__EDGE_CONFIG_SHA__|${edge_config_hash%% *}|" "$here/edge.yaml" | apply -f -
+    kubectl -n argocd rollout status deployment/argocd-management-edge --timeout=3m
+    apply -f "$here/route.yaml"
+    configure_listener add
+}
+
+verify() {
+    local html
+    kube -n argocd get httproute argocd-management -o json | jq -e '
+      .metadata.generation as $generation |
+      .status.parents[] | select(.parentRef.sectionName == "argocd-https") |
+      .conditions | map(select(.observedGeneration == $generation and .status=="True")) |
+      any(.[]; .type=="Accepted") and any(.[]; .type=="ResolvedRefs")
+    ' >/dev/null || return
+    html=$(curl --noproxy '*' --cacert "$ca" --resolve "$host:443:172.22.92.201" --fail --silent --show-error --max-time 15 \
+      "https://$host/") || return
+    [[ $html == *"Argo CD"* ]] || return 1
+    printf 'Argo CD management HTTPS root returned the login UI.\n'
+}
+
+prepare() {
+    apply -f "$here/namespace.yaml"
+    install_secrets
+    install_registries
+    apply -f "$here/edge-network.yaml"
+}
+
+check_target
+mkdir -p -m 700 "$private"
+exec 9>"$private/operation.lock"
+flock -n 9 || die 'Another phase 11 Argo CD operation is running.'
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+case "${1:-}" in
+    install)
+        [[ $# -eq 2 ]] || die 'Usage: stage install LOCK.json'
+        prepare
+        install_chart "$2"
+        for attempt in {1..12}; do
+            if (verify); then exit; fi
+            sleep 3
+        done
+        die "Argo CD route failed verification; review status or run stage withdraw."
+        ;;
+    prepare) prepare ;;
+    edge)
+        [[ $# -eq 2 ]] || die 'Usage: stage edge LOCK.json'
+        deploy_edge "$(jq -er .edge "$2")"
+        ;;
+
+    verify) verify ;;
+    withdraw)
+        configure_listener remove
+        kube -n argocd delete httproute argocd-management --ignore-not-found
+        ;;
+    *) die 'Usage: stage prepare | install LOCK.json | edge LOCK.json | verify | withdraw' ;;
+esac

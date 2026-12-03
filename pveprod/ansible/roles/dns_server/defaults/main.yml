@@ -1,0 +1,56 @@
+---
+dns_server_zone: internal.egon.top
+dns_server_reverse_zone: 92.22.172.in-addr.arpa
+dns_server_console_zone_include: /etc/named.cnpl-07-04-panels.conf
+dns_server_listen_ip: 172.22.92.11
+dns_server_allow_cidrs:
+  - 172.22.92.0/24
+  - 10.77.21.0/24
+dns_server_forwarders:
+  - 114.114.114.114
+  - 223.5.5.5
+dns_server_serial: 2026112501
+
+# 内部权威记录（对应 internal.egon.top 下的 mgmt / k8s / svc 子域）
+dns_server_records:
+  - {name: "ns1.mgmt", ip: "172.22.92.11"}
+  - {name: "ProdPVE92.mgmt", ip: "172.22.92.1"}
+  - {name: "dns.mgmt", ip: "172.22.92.11"}
+  - {name: "admin.mgmt", ip: "172.22.92.15"}
+  - {name: "dns.svc", ip: "172.22.92.11"}
+  - {name: "ntp.svc", ip: "172.22.92.11"}
+  - {name: "s3.svc", ip: "172.22.92.107"}
+  - {name: "gitlab.svc", ip: "172.22.92.13"}
+  - {name: "nexus.svc", ip: "172.22.92.14"}
+  - {name: "harbor.k8s", ip: "172.22.92.12"}
+  - {name: "api.k8s", ip: "172.22.92.100"}
+  - {name: "gateway-08.k8s", ip: "172.22.92.201"}
+  - {name: "cp01.k8s", ip: "172.22.92.101"}
+  - {name: "cp02.k8s", ip: "172.22.92.102"}
+  - {name: "cp03.k8s", ip: "172.22.92.103"}
+  - {name: "infra01.k8s", ip: "172.22.92.104"}
+  - {name: "infra02.k8s", ip: "172.22.92.105"}
+  - {name: "storage01.k8s", ip: "172.22.92.106"}
+  - {name: "storage02.k8s", ip: "172.22.92.107"}
+  - {name: "storage03.k8s", ip: "172.22.92.108"}
+  - {name: "worker01.k8s", ip: "172.22.92.109"}
+  - {name: "worker02.k8s", ip: "172.22.92.110"}
+
+dns_server_ptr_records:
+  - {octet: "1", fqdn: "ProdPVE92.mgmt.internal.egon.top."}
+  - {octet: "11", fqdn: "dns.mgmt.internal.egon.top."}
+  - {octet: "12", fqdn: "harbor.k8s.internal.egon.top."}
+  - {octet: "13", fqdn: "gitlab.svc.internal.egon.top."}
+  - {octet: "14", fqdn: "nexus.svc.internal.egon.top."}
+  - {octet: "15", fqdn: "admin.mgmt.internal.egon.top."}
+  - {octet: "100", fqdn: "api.k8s.internal.egon.top."}
+  - {octet: "101", fqdn: "cp01.k8s.internal.egon.top."}
+  - {octet: "102", fqdn: "cp02.k8s.internal.egon.top."}
+  - {octet: "103", fqdn: "cp03.k8s.internal.egon.top."}
+  - {octet: "104", fqdn: "infra01.k8s.internal.egon.top."}
+  - {octet: "105", fqdn: "infra02.k8s.internal.egon.top."}
+  - {octet: "106", fqdn: "storage01.k8s.internal.egon.top."}
+  - {octet: "107", fqdn: "storage02.k8s.internal.egon.top."}
+  - {octet: "108", fqdn: "storage03.k8s.internal.egon.top."}
+  - {octet: "109", fqdn: "worker01.k8s.internal.egon.top."}
+  - {octet: "110", fqdn: "worker02.k8s.internal.egon.top."}

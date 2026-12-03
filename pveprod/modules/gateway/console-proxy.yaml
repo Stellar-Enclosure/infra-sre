@@ -1,0 +1,184 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: console-proxy
+  namespace: cnpl-0901
+  labels:
+    app.kubernetes.io/part-of: cnpl-0901
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: console-proxy
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 0
+  template:
+    metadata:
+      labels:
+        app: console-proxy
+        app.kubernetes.io/part-of: cnpl-0901
+    spec:
+      nodeSelector:
+        node-role.kubernetes.io/infra: ""
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: console-proxy
+              topologyKey: kubernetes.io/hostname
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: nginx
+          image: harbor.k8s.internal.egon.top/bootstrap/pveprod-0704/hubble-ui:v0.13.6@sha256:baaa170c8c3012f84c3da2522a09d1e4c81dba3ec6e7aa9ef0825d6a83539b32
+          command: [nginx, -c, /etc/console-proxy/nginx.conf, -g, 'daemon off;']
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/console-proxy
+              readOnly: true
+            - name: auth
+              mountPath: /etc/console-auth
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: console-proxy
+        - name: auth
+          secret:
+            secretName: hubble-basic-auth
+            defaultMode: 0440
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: console-proxy
+  namespace: cnpl-0901
+  labels:
+    app.kubernetes.io/part-of: cnpl-0901
+spec:
+  type: ClusterIP
+  selector:
+    app: console-proxy
+  sessionAffinity: None
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: console-proxy
+  namespace: cnpl-0901
+spec:
+  endpointSelector:
+    matchLabels:
+      app: console-proxy
+  ingress:
+    - fromEntities: [ingress]
+      toPorts:
+        - ports:
+            - {port: "8080", protocol: TCP}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - {port: "53", protocol: UDP}
+            - {port: "53", protocol: TCP}
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: headlamp
+            app.kubernetes.io/name: headlamp
+            app.kubernetes.io/instance: headlamp
+      toPorts:
+        - ports:
+            - {port: "4466", protocol: TCP}
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: hubble-ui
+      toPorts:
+        - ports:
+            - {port: "8081", protocol: TCP}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cnpl-0901-console-proxy
+  namespace: headlamp
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: headlamp
+      app.kubernetes.io/instance: headlamp
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpl-0901
+          podSelector:
+            matchLabels:
+              app: console-proxy
+      ports:
+        - {port: 4466, protocol: TCP}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cnpl-0901-console-proxy
+  namespace: kube-system
+spec:
+  podSelector:
+    matchLabels:
+      k8s-app: hubble-ui
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpl-0901
+          podSelector:
+            matchLabels:
+              app: console-proxy
+      ports:
+        - {port: 8081, protocol: TCP}

@@ -1,0 +1,160 @@
+---
+# verify-07-03.yml: 步骤 07-03 Ceph 主机、集群健康、CRUSH/OSD 映射、MDS 主备及受限客户端读写只读验收。
+- name: 复用 storage 节点基础基线只读验收
+  ansible.builtin.import_playbook: verify.yml
+
+- name: 核对 storage 主机 Ceph 端口规则与容器运行时状态
+  hosts: ceph_hosts
+  gather_facts: true
+  become: true
+  tasks:
+    - name: 核对 Podman、lvm2 与 cephadm 已锁定版本安装
+      ansible.builtin.command: "rpm -q {{ item }}"
+      loop:
+        - podman-6.1.4-1.el10_3.x86_64
+        - lvm2-2.03.41-3.el10.x86_64
+        - cephadm-20.2.5-1.el10s.noarch
+        - ceph-common-20.2.5-1.el10s.x86_64
+      changed_when: false
+
+    - name: 核对防火墙保留 Ceph 端口与 Dashboard 规则且未被 cephadm 改写
+      ansible.builtin.shell: |
+        set -euo pipefail
+        for p in 3300 6789 6800-7300; do
+          firewall-cmd --zone="{{ host_firewall_zone }}" --query-rich-rule="rule family=\"ipv4\" source ipset=\"cnpl-k8s-nodes\" port port=\"$p\" protocol=\"tcp\" accept" >/dev/null
+          firewall-cmd --permanent --zone="{{ host_firewall_zone }}" --query-rich-rule="rule family=\"ipv4\" source ipset=\"cnpl-k8s-nodes\" port port=\"$p\" protocol=\"tcp\" accept" >/dev/null
+        done
+        for src in 172.22.92.1/32 172.22.92.15/32; do
+          firewall-cmd --zone="{{ host_firewall_zone }}" --query-rich-rule="rule family=\"ipv4\" source address=\"$src\" port port=\"8443\" protocol=\"tcp\" accept" >/dev/null
+          firewall-cmd --permanent --zone="{{ host_firewall_zone }}" --query-rich-rule="rule family=\"ipv4\" source address=\"$src\" port port=\"8443\" protocol=\"tcp\" accept" >/dev/null
+        done
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+    - name: 在引导节点核对 Ceph 集群健康、daemon 分布、CRUSH 故障域与池容量
+      when: inventory_hostname == 'storage01'
+      block:
+        - name: 采集 Ceph 状态、daemon 列表、OSD 树、CephFS 状态与容量摘要
+          ansible.builtin.shell: |
+            set -euo pipefail
+            python3 - <<'PY'
+            import json, subprocess
+
+            def ceph_json(args):
+                out = subprocess.check_output(["cephadm", "shell", "--", "ceph", *args, "--format", "json"], text=True)
+                return json.loads(out)
+
+            status = ceph_json(["status"])
+            health = status.get("health", {}).get("status")
+            assert health == "HEALTH_OK", f"Ceph health is {health}: {status.get('health')}"
+
+            monmap = status.get("monmap", {})
+            assert monmap.get("num_mons") == 3, f"expected 3 mons, got {monmap}"
+
+            osdmap = status.get("osdmap", {})
+            assert osdmap.get("num_osds") == 3 and osdmap.get("num_up_osds") == 3 and osdmap.get("num_in_osds") == 3, osdmap
+
+            mgrmap = status.get("mgrmap", {})
+            assert mgrmap.get("available") and int(mgrmap.get("num_standbys", 0)) >= 1, mgrmap
+            mgr_dump = ceph_json(["mgr", "dump"])
+
+            fs_stat = ceph_json(["fs", "status", "cnpl-cephfs"])
+            mds_list = fs_stat.get("mdsmap", [])
+            active = [m for m in mds_list if m.get("state") == "active"]
+            standby = [m for m in mds_list if str(m.get("state", "")).startswith("standby")]
+            assert len(active) == 1 and len(standby) >= 1, f"unexpected MDS states: {mds_list}"
+
+            pools = ceph_json(["osd", "pool", "ls", "detail"])
+            rbd_pool = next((p for p in pools if p.get("pool_name") == "k8s-rbd"), None)
+            assert rbd_pool and rbd_pool.get("size") == 3 and rbd_pool.get("min_size") == 2, rbd_pool
+
+            crush = ceph_json(["osd", "crush", "dump"])
+            rep_rule = next((r for r in crush.get("rules", []) if r.get("rule_name") == "replicated_rule"), None)
+            assert rep_rule and any(s.get("type") == "host" for s in rep_rule.get("steps", [])), rep_rule
+
+            ps = subprocess.check_output(["cephadm", "shell", "--", "ceph", "orch", "ps", "--refresh", "--format", "json"], text=True)
+            daemons = [{"type": d["daemon_type"], "id": d["daemon_id"], "host": d["hostname"], "status": d["status_desc"]} for d in json.loads(ps)]
+            not_running = [d for d in daemons if d["status"] != "running"]
+            assert not not_running, f"daemons not running: {not_running}"
+            df = ceph_json(["df"])
+            mgr_mods = ceph_json(["mgr", "module", "ls"])
+            assert "dashboard" in mgr_mods.get("enabled_modules", []), mgr_mods.get("enabled_modules")
+            mgr_services = ceph_json(["mgr", "services"])
+            dash_status = subprocess.check_output(["cephadm", "shell", "--", "ceph", "config-key", "get", "mgr/dashboard/cluster/status"], text=True).strip()
+            assert dash_status == "POST_INSTALLED", f"expected POST_INSTALLED, got {dash_status!r}"
+
+            print(json.dumps({
+                "fsid": status.get("fsid"),
+                "health": health,
+                "mons": [m["name"] for m in monmap.get("mons", [])],
+                "mgr_active": mgr_dump.get("active_name"),
+                "mgr_standbys": [s.get("name") for s in mgr_dump.get("standbys", [])],
+                "dashboard_url": mgr_services.get("dashboard"),
+                "dashboard_cluster_status": dash_status,
+                "mds": [{"name": m["name"], "state": m["state"]} for m in mds_list],
+                "daemons": daemons,
+                "stats": df.get("stats", {}),
+                "pools": [{"name": p["name"], "stored": p["stats"].get("stored"), "max_avail": p["stats"].get("max_avail")} for p in df.get("pools", [])],
+            }, ensure_ascii=False))
+            PY
+          register: verify_0703_cluster_raw
+          changed_when: false
+
+        - name: 输出 Ceph 集群状态与布局摘要
+          ansible.builtin.debug:
+            var: verify_0703_cluster_raw.stdout | from_json
+
+- name: 从 admin 使用受限 CephX 身份与内部 CA 核验 RBD/CephFS 读写及 Dashboard 主备
+  hosts: admin
+  gather_facts: false
+  become: true
+  tasks:
+    - name: 核对 Ceph Dashboard 主备节点 HTTPS 响应（主节点 200、备节点 503，内部 CA 验签）
+      ansible.builtin.shell: |
+        set -euo pipefail
+        python3 - <<'PY'
+        import json, subprocess
+
+        mgr_dump = json.loads(subprocess.check_output(["ceph", "mgr", "dump", "--format", "json"], text=True))
+        active_host = mgr_dump["active_name"].split(".")[0]
+        standby_hosts = [s["name"].split(".")[0] for s in mgr_dump.get("standbys", [])]
+        ip_map = {"storage01": "172.22.92.106", "storage02": "172.22.92.107"}
+
+        def probe(host):
+            ip = ip_map[host]
+            return subprocess.check_output([
+                "curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
+                "--cacert", "/etc/pki/ca-trust/source/anchors/cnpl-lab-root-ca.crt",
+                "--resolve", f"ceph-dashboard.k8s.internal.egon.top:8443:{ip}",
+                "https://ceph-dashboard.k8s.internal.egon.top:8443/",
+            ], text=True).strip()
+
+        active_code = probe(active_host)
+        assert active_code == "200", f"active mgr {active_host} returned {active_code}"
+        standby_codes = {}
+        for sb in standby_hosts:
+            sb_code = probe(sb)
+            assert sb_code == "503", f"standby mgr {sb} returned {sb_code}"
+            standby_codes[sb] = sb_code
+        print(json.dumps({"active": {active_host: active_code}, "standby": standby_codes}))
+        PY
+      register: verify_0703_dashboard_raw
+      changed_when: false
+
+    - name: 输出 Dashboard 主备 TLS 探测结果
+      ansible.builtin.debug:
+        var: verify_0703_dashboard_raw.stdout | from_json
+
+    - name: 执行 admin 受限客户端正反向验收脚本
+      ansible.builtin.script: >-
+        {{ playbook_dir }}/../scripts/verify-ceph-client.py
+        --secrets-dir /home/ops/.cnpl-secrets/ceph
+      args:
+        executable: python3
+      register: verify_0703_client_raw
+      changed_when: false
+
+    - name: 输出受限客户端验收结果
+      ansible.builtin.debug:
+        var: verify_0703_client_raw.stdout | from_json

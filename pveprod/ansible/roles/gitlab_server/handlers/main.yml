@@ -1,0 +1,7 @@
+---
+- name: 校验并重新配置 GitLab
+  ansible.builtin.shell: |
+    set -euo pipefail
+    /opt/gitlab/embedded/bin/ruby -c /etc/gitlab/gitlab.rb
+    gitlab-ctl reconfigure
+  when: gitlab_server_installed.stat.exists | default(true)

@@ -1,0 +1,117 @@
+{{- $digest := required "image.digest is required" .Values.image.digest -}}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" $digest) -}}
+{{- fail "image.digest must be an OCI SHA-256 digest" -}}
+{{- end -}}
+{{- if not (regexMatch "^harbor[.]k8s[.]internal[.]egon[.]top/baseline-spa/[a-z0-9-]+$" .Values.image.repository) -}}
+{{- fail "image.repository must belong to the Baseline SPA project in Harbor" -}}
+{{- end -}}
+{{- if ne .Values.rollout.enabled (eq .Release.Namespace "baseline-prod") -}}
+{{- fail "Use a Rollout in baseline-prod and a Deployment in baseline-test" -}}
+{{- end }}
+{{- if .Values.rollout.enabled }}
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+{{- else }}
+apiVersion: apps/v1
+kind: Deployment
+{{- end }}
+metadata:
+  name: baseline-spa
+  labels:
+    app.kubernetes.io/name: baseline-spa
+spec:
+  replicas: {{ .Values.replicaCount }}
+  revisionHistoryLimit: 3
+  minReadySeconds: 5
+  progressDeadlineSeconds: 300
+  strategy:
+    {{- if .Values.rollout.enabled }}
+    canary:
+      stableService: baseline-spa-stable
+      canaryService: baseline-spa-canary
+      maxSurge: 100%
+      maxUnavailable: 0
+      dynamicStableScale: false
+      scaleDownDelaySeconds: 30
+      abortScaleDownDelaySeconds: 30
+      trafficRouting:
+        plugins:
+          argoproj-labs/gatewayAPI:
+            httpRoute: baseline-spa
+            namespace: {{ .Release.Namespace }}
+      steps:
+        - setWeight: 10
+        - pause: {}
+        - setWeight: 50
+        - pause: {}
+    {{- else }}
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+    {{- end }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: baseline-spa
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: baseline-spa
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 15
+      imagePullSecrets:
+        - name: {{ required "imagePullSecret is required" .Values.imagePullSecret | quote }}
+      nodeSelector:
+        node-role.kubernetes.io/worker: ""
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: baseline-spa
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: nginx
+          image: {{ printf "%s@%s" .Values.image.repository $digest | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - name: http
+              containerPort: 8080
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 2
+            failureThreshold: 15
+          readinessProbe:
+            httpGet: {path: /config.js, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /srv/baseline/config.js
+              subPath: config.js
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "baseline-spa.config-name" . }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi

@@ -1,0 +1,10 @@
+{
+  "chart": "oci://harbor.k8s.internal.egon.top/stage11-platform/charts/argo-rollouts@sha256:99262bee615d53c99e2daaccd88f160ddeb50bab724f38d09018ad57a07ed013",
+  "chartVersion": "2.43.12",
+  "packageSha256": "168cc101a210affb29bfe6c1e84db5675d77432592974caa346ad999a3429c5e",
+  "controller": "harbor.k8s.internal.egon.top/stage11-platform/argo-rollouts:v1.10.2@sha256:68d033e796cbd685f70b0d2e4b638b0b987d451012ef921a6532c316f4321307",
+  "plugin": "harbor.k8s.internal.egon.top/stage11-platform/rollouts-gatewayapi@sha256:fe5617d79672ba4b899d2973bad6623ff5be0273aa780afd5a2574a728162f2c",
+  "pluginVersion": "v0.18.0",
+  "cliSha256": "355d62379d787a778f92903ce0b2fc1c1f4999d790d829370b6f1854a55f1cf9",
+  "pluginBinarySha256": "7b7c0a92378bcd6871142670ac6fe2a523ecdcc522a3f8be9a907665fc5ed5e8"
+}

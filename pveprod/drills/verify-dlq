@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+environment=${1:?Provide test or prod}
+event=${2:?Provide the poisonEventId returned by the Java API}
+image=${3:?Provide the Java Baseline image with its Harbor digest}
+case "$environment" in
+  test|prod) ;;
+  *) echo 'Expected test or prod' >&2; exit 2 ;;
+esac
+[[ "$event" =~ ^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$ ]]
+[[ "$image" =~ ^harbor\.k8s\.internal\.egon\.top/baseline-java/java@sha256:[a-f0-9]{64}$ ]]
+test "$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')" =   d0273516-a649-4372-8292-01e7b69f9b79
+
+namespace="baseline-$environment"
+data_namespace="data-$environment"
+rabbit="rabbitmq-$environment"
+job="baseline-dlq-${event}"
+kubectl -n "$data_namespace" get secret "$rabbit-replay" -o json |
+  jq -e --arg name "$job" --arg namespace "$namespace" '
+    select(.data.username != null and .data.password != null)
+    | {apiVersion:"v1", kind:"Secret", type:"Opaque",
+       metadata:{name:$name, namespace:$namespace},
+       data:(.data | {username, password})}' |
+  kubectl -n "$namespace" create -f - >/dev/null
+trap 'kubectl -n "$namespace" delete "secret/$job" --ignore-not-found >/dev/null' EXIT
+kubectl -n "$namespace" create -f - <<YAML
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: $job
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 90
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: baseline-java
+        app.kubernetes.io/component: dlq-verification
+        access.platform-data.egon.top/$rabbit: "true"
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      nodeSelector:
+        node-role.kubernetes.io/worker: ""
+      imagePullSecrets:
+        - name: baseline-pull
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: verify
+          image: $image
+          args: ["--verify-dlq", "$event"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: RABBIT_HOST
+              value: $rabbit.$data_namespace.svc.cluster.local
+            - name: RABBIT_VHOST
+              value: app-$environment
+            - name: RABBIT_REPLAY_USER
+              valueFrom:
+                secretKeyRef:
+                  name: $job
+                  key: username
+            - name: RABBIT_REPLAY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: $job
+                  key: password
+          resources:
+            requests:
+              cpu: 50m
+              memory: 80Mi
+              ephemeral-storage: 16Mi
+            limits:
+              cpu: 250m
+              memory: 192Mi
+              ephemeral-storage: 32Mi
+          volumeMounts:
+            - name: trust
+              mountPath: /etc/baseline/trust
+              readOnly: true
+            - name: temp
+              mountPath: /tmp
+      volumes:
+        - name: trust
+          secret:
+            secretName: internal-ca
+            items:
+              - key: ca.crt
+                path: ca.crt
+        - name: temp
+          emptyDir:
+            sizeLimit: 16Mi
+YAML
+if kubectl -n "$namespace" wait --for=condition=Complete "job/$job" --timeout=95s; then
+  kubectl -n "$namespace" logs "job/$job"
+  kubectl -n "$namespace" delete "job/$job"
+else
+  kubectl -n "$namespace" logs "job/$job" || true
+  exit 1
+fi

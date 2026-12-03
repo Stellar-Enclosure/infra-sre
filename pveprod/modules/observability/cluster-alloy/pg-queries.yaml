@@ -1,0 +1,41 @@
+cnpg_pg_replication:
+  query: |
+    SELECT COALESCE(MAX(EXTRACT(EPOCH FROM replay_lag)), 0)::double precision AS lag,
+           COUNT(*) FILTER (WHERE state = 'streaming') AS streaming_replicas
+    FROM pg_catalog.pg_stat_replication
+  metrics:
+    - lag:
+        usage: GAUGE
+        description: Current largest observed standby replay lag in seconds
+    - streaming_replicas:
+        usage: GAUGE
+        description: Number of currently streaming PostgreSQL standbys
+cnpg_pg_stat_archiver:
+  query: |
+    SELECT archived_count, failed_count FROM pg_catalog.pg_stat_archiver
+  metrics:
+    - archived_count:
+        usage: COUNTER
+        description: Number of successful archive operations
+    - failed_count:
+        usage: COUNTER
+        description: Number of unsuccessful archive operations
+cnpg_backends:
+  query: |
+    SELECT COUNT(*) FILTER (WHERE backend_type = 'client backend') AS total
+    FROM pg_catalog.pg_stat_activity
+  metrics:
+    - total:
+        usage: GAUGE
+        description: Concurrent client connections
+cnpg_pg_settings:
+  query: |
+    SELECT 'max_connections'::text AS name,
+           current_setting('max_connections')::double precision AS setting
+  metrics:
+    - name:
+        usage: LABEL
+        description: PostgreSQL setting name
+    - setting:
+        usage: GAUGE
+        description: PostgreSQL connection limit

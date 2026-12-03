@@ -1,0 +1,13 @@
+---
+- name: 配置已登记主机的内网制品客户端
+  hosts: all
+  gather_facts: false
+  become: true
+  serial: "{{ artifact_client_serial | default(5) }}"
+  vars:
+    repo_client_build_dependencies_enabled: true
+  roles:
+    - role: repo_client
+      tags: [repo_client]
+    - role: registry_client
+      tags: [registry_client]

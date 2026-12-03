@@ -1,0 +1,14 @@
+[Unit]
+Description=PVE private VM NAT and L2TP filtering
+Before=ipsec.service xl2tpd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/nftables.d/pve-private.nft
+ExecReload=/usr/sbin/nft -f /etc/nftables.d/pve-private.nft
+ExecStop=/usr/sbin/nft destroy table inet cnpl_pve_filter
+ExecStop=/usr/sbin/nft destroy table ip cnpl_pve_nat
+
+[Install]
+WantedBy=multi-user.target

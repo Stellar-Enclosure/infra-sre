@@ -1,0 +1,102 @@
+# Managed overlay applied on top of upstream Clash subscription YAML for ProdPVE92.
+# Keep secrets/nodes out of this file; merge via render-mihomo-config.py.
+mixed-port: 7890
+redir-port: 7892
+allow-lan: true
+bind-address: "*"
+mode: rule
+log-level: info
+ipv6: false
+find-process-mode: "off"
+external-controller: 127.0.0.1:9090
+
+profile:
+  store-selected: true
+  store-fake-ip: false
+
+tun:
+  enable: false
+
+ntp:
+  enable: false
+
+dns:
+  enable: true
+  listen: 0.0.0.0:1053
+  enhanced-mode: redir-host
+  ipv6: false
+  nameserver-policy:
+    "+.internal.egon.top": "172.22.92.11"
+    "+.egon.top":
+      - "223.5.5.5"
+      - "114.114.114.114"
+
+sniffer:
+  enable: true
+  skip-domain:
+    - "+.internal.egon.top"
+    - "+.egon.top"
+
+docker-hub-proxy-group:
+  name: cnpl-docker-hub
+  type: url-test
+  url: "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/busybox:pull"
+  expected-status: 200
+  interval: 60
+  timeout: 8000
+  tolerance: 150
+  lazy: false
+  hidden: true
+
+prepend-rules:
+  - "IP-CIDR,172.22.92.0/24,DIRECT,no-resolve"
+  - "IP-CIDR,10.77.21.0/24,DIRECT,no-resolve"
+  - "IP-CIDR,10.244.0.0/16,DIRECT,no-resolve"
+  - "IP-CIDR,192.168.20.0/24,DIRECT,no-resolve"
+  - "IP-CIDR,125.94.244.47/32,DIRECT,no-resolve"
+  - "DOMAIN-SUFFIX,egon.top,DIRECT"
+  # Harbor uses a checked international route for Docker Hub and Google registry backends.
+  - "AND,((SRC-IP-CIDR,172.22.92.12/32),(OR,((DOMAIN-SUFFIX,docker.io),(DOMAIN-SUFFIX,docker.com),(DOMAIN-SUFFIX,cloudflarestorage.com),(DOMAIN-SUFFIX,gcr.io),(DOMAIN-SUFFIX,pkg.dev)))),cnpl-docker-hub"
+  - "AND,((SRC-IP-CIDR,172.22.92.12/32),(OR,((DOMAIN-SUFFIX,registry.k8s.io),(DOMAIN-SUFFIX,quay.io),(DOMAIN-SUFFIX,ghcr.io),(DOMAIN-SUFFIX,pkg-containers.githubusercontent.com),(DOMAIN-SUFFIX,mcr.microsoft.com),(DOMAIN-SUFFIX,public.ecr.aws)))),DIRECT"
+
+# Restrict known artifact origins for VM and Pod clients, while leaving other application egress intact.
+artifact-egress:
+  - exceptions: [172.22.92.12/32, 172.22.92.15/32]
+    domains:
+      - docker.io
+      - docker.com
+      - registry.k8s.io
+      - gcr.io
+      - pkg.dev
+      - quay.io
+      - quay.nju.edu.cn
+      - ghcr.io
+      - ghcr.nju.edu.cn
+      - mcr.microsoft.com
+      - public.ecr.aws
+  - exceptions: [172.22.92.14/32, 172.22.92.15/32]
+    domains:
+      - repo.maven.apache.org
+      - repo1.maven.org
+      - plugins.gradle.org
+      - plugins-artifacts.gradle.org
+      - services.gradle.org
+      - downloads.gradle.org
+      - registry.npmjs.org
+      - registry.yarnpkg.com
+      - pypi.org
+      - files.pythonhosted.org
+      - nuget.org
+      - proxy.golang.org
+      - sum.golang.org
+      - sum.golang.google.cn
+      - rubygems.org
+      - galaxy.ansible.com
+      - nodejs.org
+  - exceptions: [172.22.92.11/32, 172.22.92.14/32, 172.22.92.15/32]
+    domains:
+      - rockylinux.org
+      - mirrors.nju.edu.cn
+      - download.docker.com
+      - pkgs.k8s.io
+      - packages.gitlab.com

@@ -1,0 +1,115 @@
+---
+- name: 读取最终已报到节点和 PodCIDR
+  ansible.builtin.command:
+    argv: "{{ k8s_cluster_kubectl_vip + ['get', 'nodes', '-o', 'json'] }}"
+  register: k8s_cluster_nodes_after
+  changed_when: false
+
+- name: 核对十节点和唯一 PodCIDR
+  ansible.builtin.assert:
+    that:
+      - nodes | map(attribute='metadata.name') | sort == groups['k8s_nodes'] | sort
+      - nodes | map(attribute='spec.podCIDR') | unique | length == 10
+      - nodes | map(attribute='spec.podCIDR') | reject('match', '^10\.244\.[0-9]{1,3}\.0/24$') | length == 0
+    quiet: true
+  vars:
+    nodes: "{{ (k8s_cluster_nodes_after.stdout | from_json)['items'] }}"
+
+- name: 核对每个节点的登记 IP、角色标签与控制平面/存储污点
+  ansible.builtin.assert:
+    that:
+      - expected_addr in (item.status.addresses | selectattr('type', 'equalto', 'InternalIP') | map(attribute='address') | list)
+      - "('node-role.kubernetes.io/' ~ role) in item.metadata.labels"
+      - role not in ['control-plane', 'storage'] or (item.spec.taints | default([]) | selectattr('key', 'equalto', 'node-role.kubernetes.io/' ~ role) | selectattr('effect', 'equalto', 'NoSchedule') | list | length == 1)
+    quiet: true
+  vars:
+    expected_addr: "{{ hostvars[item.metadata.name].ansible_host }}"
+    role: "{{ 'control-plane' if item.metadata.name in groups['control_plane'] else hostvars[item.metadata.name].k8s_node_role_name }}"
+  loop: "{{ (k8s_cluster_nodes_after.stdout | from_json)['items'] }}"
+  loop_control:
+    label: "{{ item.metadata.name }}"
+
+- name: 验证 kube-proxy 尚未部署
+  ansible.builtin.command:
+    argv: "{{ k8s_cluster_kubectl_vip + ['-n', 'kube-system', 'get', 'ds', 'kube-proxy', '--ignore-not-found', '-o', 'name'] }}"
+  register: k8s_cluster_proxy
+  changed_when: false
+  failed_when: k8s_cluster_proxy.rc != 0 or k8s_cluster_proxy.stdout != ''
+
+- name: 确认全部 etcd 端点健康
+  ansible.builtin.include_tasks: verify-etcd.yml
+  vars:
+    k8s_cluster_expected_etcd_hosts: "{{ groups['control_plane'] }}"
+
+- name: 汇总 CNI 安装前的节点状态
+  ansible.builtin.command:
+    argv: "{{ k8s_cluster_kubectl_vip + ['get', 'nodes', '-o', 'wide'] }}"
+  register: k8s_cluster_node_summary
+  changed_when: false
+
+- name: 输出节点地址和当前 Ready 状态
+  ansible.builtin.debug:
+    var: k8s_cluster_node_summary.stdout_lines
+
+- name: 创建 ops 私有 kubeconfig 目录
+  ansible.builtin.file:
+    path: "{{ k8s_cluster_admin_kubeconfig | dirname }}"
+    state: directory
+    mode: "0700"
+  delegate_to: admin
+  become: false
+
+- name: 受控读取 cp01 的正常 kubernetes-admin 配置
+  ansible.builtin.slurp:
+    src: "{{ k8s_cluster_cp_kubeconfig }}"
+  register: k8s_cluster_admin_config_content
+  no_log: true
+  when: not hostvars.admin.k8s_cluster_admin_files.results[0].stat.exists
+
+- name: 将正常 kubernetes-admin kubeconfig 交接给 admin
+  ansible.builtin.copy:
+    content: "{{ k8s_cluster_admin_config_content.content | b64decode }}"
+    dest: "{{ k8s_cluster_admin_kubeconfig }}"
+    mode: "0600"
+    force: false
+  delegate_to: admin
+  become: false
+  no_log: true
+  diff: false
+  when: not hostvars.admin.k8s_cluster_admin_files.results[0].stat.exists
+
+- name: 从 admin 经 API VIP 核对实际 kube-system UID
+  ansible.builtin.command:
+    argv:
+      - kubectl
+      - "--kubeconfig={{ k8s_cluster_admin_kubeconfig }}"
+      - "--context=kubernetes-admin@{{ k8s_cluster_name }}"
+      - --request-timeout=10s
+      - get
+      - namespace
+      - kube-system
+      - -o
+      - 'jsonpath={.metadata.uid}'
+  delegate_to: admin
+  become: false
+  register: k8s_cluster_admin_uid_live
+  changed_when: false
+  failed_when: k8s_cluster_admin_uid_live.rc != 0 or k8s_cluster_admin_uid_live.stdout != k8s_cluster_live_uid
+
+- name: 保存已验证的集群 UID 供后续入口绑定
+  ansible.builtin.copy:
+    content: "{{ k8s_cluster_live_uid }}\n"
+    dest: "{{ k8s_cluster_admin_uid }}"
+    mode: "0600"
+    force: false
+  delegate_to: admin
+  become: false
+
+- name: 输出集群标识和交接位置
+  ansible.builtin.debug:
+    msg:
+      context: "kubernetes-admin@{{ k8s_cluster_name }}"
+      api: "https://{{ k8s_cluster_api_fqdn }}:6443"
+      uid: "{{ k8s_cluster_live_uid }}"
+      kubeconfig: "{{ k8s_cluster_admin_kubeconfig }}"
+      uid_file: "{{ k8s_cluster_admin_uid }}"

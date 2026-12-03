@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+here=$(cd -- "$(dirname -- "$0")" && pwd)
+locks="$here/../artifacts"
+namespace=observability
+registry=harbor.k8s.internal.egon.top
+ca="$HOME/.cnpl-pki/root/ca.crt"
+credentials="$HOME/.cnpl-secrets/stage12-lgt"
+robots="$HOME/.cnpl-secrets/stage12-harbor-robots.json"
+export KUBECONFIG="$HOME/.kube/pveprod-07-04.conf"
+export PATH="$HOME/.local/bin:$PATH"
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+kube() { kubectl --request-timeout=25s "$@"; }
+apply() { kube apply --server-side --field-manager=cnpl-stage12-lgt "$@"; }
+
+[[ $(hostname -s) == admin && $(id -un) == ops ]] || die 'Run as ops on admin'
+[[ $(kube get ns kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]] || die 'Unexpected cluster'
+[[ $(kube get ns "$namespace" -o jsonpath='{.metadata.labels.app\.kubernetes\.io/part-of}') == pveprod-stage12 ]] || die 'Unexpected namespace owner'
+[[ $(kube get ns "$namespace" -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}') == restricted ]] || die 'Expected Restricted PSA'
+
+action=${1:-preflight}
+case "$action" in
+    preflight|deploy) backends=(loki tempo grafana) ;;
+    deploy-grafana) backends=(grafana) ;;
+    *) die 'Usage: stage-backends {preflight|deploy|deploy-grafana}' ;;
+esac
+[[ $# -le 1 ]] || die 'Expected one operation'
+
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+export HELM_REGISTRY_CONFIG="$scratch/registry.json"
+jq -er '.read.secret' "$robots" | helm registry login "$registry" \
+    --username "$(jq -er '.read.name' "$robots")" --password-stdin --ca-file "$ca" >/dev/null
+
+check_locked_image() {
+    local name=$1 manifest=$2 image_digest
+    image_digest=$(awk -F '\t' -v kind="$name" '$1 == kind {print $3}' "$locks/images.tsv")
+    [[ $image_digest =~ ^sha256:[0-9a-f]{64}$ ]] || die "Invalid image lock for $name"
+    awk '/^ +image: / {gsub(/"/, "", $2); print $2}' "$manifest" |
+        sort -u | python3 -c '
+import sys
+prefix, digest = sys.argv[1:]
+images = sys.stdin.read().splitlines()
+if len(images) != 1 or images[0].split("@")[-1] != digest or not images[0].startswith((prefix + ":", prefix + "@")):
+    raise SystemExit("Unexpected rendered image list: " + repr(images))
+' "$registry/stage12-observability/$name" "$image_digest"
+}
+
+prepare() {
+    local name=$1 chart_version archive_sha digest
+    IFS=$'\t' read -r _ chart_version _ archive_sha digest < <(awk -F '\t' -v kind="$name" '$1 == kind' "$locks/charts.tsv")
+    [[ $archive_sha =~ ^[0-9a-f]{64}$ && $digest =~ ^sha256:[0-9a-f]{64}$ ]] || die "Invalid chart locks for $name"
+    mkdir "$scratch/$name"
+    helm pull "oci://$registry/stage12-observability/charts/$name@$digest" --destination "$scratch/$name" --ca-file "$ca"
+    local -a archives=("$scratch/$name"/*.tgz)
+    [[ ${#archives[@]} == 1 && -f "${archives[0]}" ]] || die "Expected one chart archive for $name $chart_version"
+    local archive="${archives[0]}"
+    printf '%s  %s\n' "$archive_sha" "$archive" | sha256sum -c -
+    helm lint "$archive" -f "$here/$name.yaml"
+    helm template "$name" "$archive" -n "$namespace" -f "$here/$name.yaml" >"$scratch/$name.rendered"
+    check_locked_image "$name" "$scratch/$name.rendered"
+}
+
+install() {
+    local name=$1
+    local -a archives=("$scratch/$name"/*.tgz)
+    local -a rollback=()
+    local archive="${archives[0]}"
+    if [[ $name == grafana ]]; then rollback=(--atomic); fi
+    kube apply --dry-run=server -f "$scratch/$name.rendered" >/dev/null
+    helm upgrade --install "$name" "$archive" --namespace "$namespace" -f "$here/$name.yaml" \
+        "${rollback[@]}" --wait --timeout 6m --history-max 5
+}
+
+install_renderer() {
+    local token="$credentials/grafana-renderer.token" secret
+    if [[ ! -e $token && ! -L $token ]]; then
+        secret=$(kube -n "$namespace" get secret stage12-grafana-renderer-auth --ignore-not-found -o name)
+        [[ -z $secret ]] || die 'Existing renderer Secret needs its matching protected admin file'
+        openssl rand -hex 32 | tr -d '\n' >"$token"
+    fi
+    [[ -f $token && ! -L $token && $(stat -c '%u:%a' "$token") == "$(id -u):600" ]] &&
+        grep -Exq '[0-9a-f]{64}' "$token" || die 'Expected protected renderer token'
+    kube -n "$namespace" create secret generic stage12-grafana-renderer-auth --from-file="token=$token" \
+        --dry-run=client -o json | apply -f - -o name
+    apply -f "$here/grafana-image-renderer.yaml"
+    kube -n "$namespace" rollout status deployment/grafana-image-renderer --timeout=5m
+}
+
+for name in "${backends[@]}"; do prepare "$name"; done
+check_locked_image grafana-image-renderer "$here/grafana-image-renderer.yaml"
+apply --dry-run=server -f "$here/grafana-image-renderer.yaml" -f "$here/backend-network.yaml" >/dev/null
+[[ $action != preflight ]] || exit 0
+mkdir -p -m 0700 "$credentials"
+[[ ! -L "$credentials" && $(stat -c '%u:%a' "$credentials") == "$(id -u):700" ]] || die 'Expected protected LGTM credentials directory'
+if [[ ! -e "$credentials/grafana.password" && ! -L "$credentials/grafana.password" ]]; then
+    if kube -n "$namespace" get secret stage12-grafana-auth --ignore-not-found -o name | grep -q .; then
+        die 'Existing Grafana Secret needs its matching protected admin file'
+    fi
+    openssl rand -hex 32 | tr -d '\n' >"$credentials/grafana.password"
+fi
+[[ ! -L "$credentials/grafana.password" && $(stat -c '%u:%a' "$credentials/grafana.password") == "$(id -u):600" ]] ||
+    die 'Expected protected Grafana credential'
+kube -n "$namespace" create secret generic stage12-grafana-auth --from-literal=admin-user=admin \
+    --from-file="admin-password=$credentials/grafana.password" --dry-run=client -o json | apply -f -
+dashboard_files=()
+for dashboard in "$here"/dashboards/stage12-*.json; do
+    [[ -f $dashboard ]]
+    dashboard_files+=(--from-file="$dashboard")
+done
+kube -n "$namespace" create configmap stage12-grafana-dashboards "${dashboard_files[@]}" \
+    --dry-run=client -o json | apply -f - -o name
+apply -f "$here/backend-network.yaml" -f "$here/grafana-pvc.yaml"
+install_renderer
+
+pids=()
+for name in "${backends[@]}"; do install "$name" & pids+=("$!"); done
+status=0
+for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+exit "$status"

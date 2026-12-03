@@ -1,0 +1,17 @@
+prometheus:
+  enabled: true
+  port: 9962
+  serviceMonitor:
+    enabled: false
+hubble:
+  metrics:
+    enabled: [drop, flow, tcp, icmp]
+    port: 9965
+    enableOpenMetrics: true
+    serviceMonitor:
+      enabled: false
+rollOutCiliumPods: true
+updateStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxUnavailable: 1

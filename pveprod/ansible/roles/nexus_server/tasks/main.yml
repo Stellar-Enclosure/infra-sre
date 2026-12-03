@@ -1,0 +1,203 @@
+---
+- name: 核对控制端已签发 Nexus 内部叶证书与私钥
+  ansible.builtin.stat:
+    path: "{{ nexus_server_pki_dir }}/{{ item }}"
+  loop:
+    - fullchain.crt
+    - server.key
+  delegate_to: localhost
+  become: false
+  register: nexus_server_cert_local
+
+- name: 断言内部证书材料存在
+  ansible.builtin.assert:
+    that:
+      - nexus_server_cert_local.results | map(attribute='stat.exists') | list is all
+    fail_msg: "缺少 Nexus 叶证书，请先在 admin 运行 ./scripts/manage-pki.sh issue {{ nexus_server_fqdn }} {{ ansible_host }} {{ nexus_server_public_fqdn }}"
+    quiet: true
+
+- name: 核对 Nexus 安装包已在目标机缓存并校验 SHA-256
+  ansible.builtin.stat:
+    path: "{{ nexus_server_cache_tarball }}"
+    checksum_algorithm: sha256
+  register: nexus_server_tarball_stat
+
+- name: 若本地缓存缺失则从官方源下载 Nexus 安装包并校验 SHA-256
+  ansible.builtin.get_url:
+    url: "{{ nexus_server_download_url }}"
+    dest: "{{ nexus_server_cache_tarball }}"
+    checksum: "sha256:{{ nexus_server_tarball_sha256 }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when: not nexus_server_tarball_stat.stat.exists or (nexus_server_tarball_stat.stat.checksum | default('') != nexus_server_tarball_sha256)
+
+- name: 再次断言 Nexus 安装包校验通过
+  ansible.builtin.stat:
+    path: "{{ nexus_server_cache_tarball }}"
+    checksum_algorithm: sha256
+  register: nexus_server_tarball_verify
+
+- name: 断言 Nexus 安装包 SHA-256 一致
+  ansible.builtin.assert:
+    that:
+      - nexus_server_tarball_verify.stat.exists
+      - nexus_server_tarball_verify.stat.checksum == nexus_server_tarball_sha256
+    fail_msg: "Nexus 安装包 SHA-256 校验失败: {{ nexus_server_cache_tarball }}"
+    quiet: true
+
+- name: 安装 Nginx 前置软件包
+  ansible.builtin.dnf:
+    name:
+      - nginx
+      - policycoreutils-python-utils
+    state: present
+
+- name: 创建 Nexus 系统组
+  ansible.builtin.group:
+    name: "{{ nexus_server_group }}"
+    system: true
+    state: present
+
+- name: 创建 Nexus 系统用户
+  ansible.builtin.user:
+    name: "{{ nexus_server_user }}"
+    group: "{{ nexus_server_group }}"
+    system: true
+    shell: /sbin/nologin
+    home: "{{ nexus_server_data_dir }}"
+    create_home: false
+    state: present
+
+- name: 创建 Nexus 安装与持久数据目录
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "{{ nexus_server_install_base }}", owner: root, group: root, mode: "0755"}
+    - {path: /srv/nexus, owner: "{{ nexus_server_user }}", group: "{{ nexus_server_group }}", mode: "0750"}
+    - {path: "{{ nexus_server_data_dir }}", owner: "{{ nexus_server_user }}", group: "{{ nexus_server_group }}", mode: "0750"}
+    - {path: "{{ nexus_server_data_dir }}/etc", owner: "{{ nexus_server_user }}", group: "{{ nexus_server_group }}", mode: "0750"}
+    - {path: "{{ nexus_server_data_dir }}/log", owner: "{{ nexus_server_user }}", group: "{{ nexus_server_group }}", mode: "0750"}
+    - {path: "{{ nexus_server_data_dir }}/tmp", owner: "{{ nexus_server_user }}", group: "{{ nexus_server_group }}", mode: "0750"}
+    - {path: /etc/pki/cnpl-nexus, owner: root, group: root, mode: "0755"}
+
+- name: 解压锁定版本的 Nexus 安装包
+  ansible.builtin.unarchive:
+    src: "{{ nexus_server_cache_tarball }}"
+    dest: "{{ nexus_server_install_base }}"
+    remote_src: true
+    creates: "{{ nexus_server_install_base }}/nexus-{{ nexus_server_version }}/bin/nexus"
+  register: nexus_server_unarchive
+
+- name: 确保首次解压的 Nexus 安装目录权限归属 nexus 用户
+  ansible.builtin.file:
+    path: "{{ nexus_server_install_base }}/nexus-{{ nexus_server_version }}"
+    owner: "{{ nexus_server_user }}"
+    group: "{{ nexus_server_group }}"
+    recurse: true
+  when: nexus_server_unarchive is changed
+
+- name: 维护 /opt/nexus 软链接指向当前锁定版本
+  ansible.builtin.file:
+    src: "{{ nexus_server_install_base }}/nexus-{{ nexus_server_version }}"
+    dest: "{{ nexus_server_home }}"
+    state: link
+    owner: root
+    group: root
+
+- name: 渲染 Nexus JVM 与目录调优配置 nexus.vmoptions
+  ansible.builtin.template:
+    src: nexus.vmoptions.j2
+    dest: "{{ nexus_server_install_base }}/nexus-{{ nexus_server_version }}/bin/nexus.vmoptions"
+    owner: "{{ nexus_server_user }}"
+    group: "{{ nexus_server_group }}"
+    mode: "0644"
+  notify: 重启 Nexus 服务
+
+- name: 渲染 Nexus 应用监听配置 nexus.properties（仅监听回环）
+  ansible.builtin.template:
+    src: nexus.properties.j2
+    dest: "{{ nexus_server_data_dir }}/etc/nexus.properties"
+    owner: "{{ nexus_server_user }}"
+    group: "{{ nexus_server_group }}"
+    mode: "0644"
+  notify: 重启 Nexus 服务
+
+- name: 部署 Nexus systemd 服务单元
+  ansible.builtin.template:
+    src: nexus.service.j2
+    dest: /etc/systemd/system/nexus.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - 重新加载 systemd
+    - 重启 Nexus 服务
+
+- name: 下发内部 CA 签发的 Nexus TLS 证书链与私钥
+  ansible.builtin.copy:
+    src: "{{ nexus_server_pki_dir }}/{{ item.src }}"
+    dest: "/etc/pki/cnpl-nexus/{{ item.src }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {src: fullchain.crt, mode: "0644"}
+    - {src: server.key, mode: "0600"}
+  loop_control:
+    label: "{{ item.src }}"
+  diff: false
+  notify: 校验并重载 Nginx
+
+- name: 恢复 /etc/pki/cnpl-nexus SELinux 证书上下文
+  ansible.builtin.command: restorecon -RF /etc/pki/cnpl-nexus
+  changed_when: false
+
+- name: 查询 Nginx 反向代理 SELinux boolean
+  ansible.builtin.command: getsebool httpd_can_network_connect
+  register: nexus_server_nginx_sebool
+  changed_when: false
+
+- name: 允许 Nginx 代理访问本地 Nexus Jetty
+  ansible.builtin.command: setsebool -P httpd_can_network_connect 1
+  when: "'--> off' in nexus_server_nginx_sebool.stdout"
+
+- name: 渲染 Nginx HTTP/2 性能优化反向代理配置
+  ansible.builtin.template:
+    src: nginx-nexus.conf.j2
+    dest: /etc/nginx/conf.d/cnpl-nexus.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: 校验并重载 Nginx
+
+- name: 立即执行待处理的服务变更与 Nginx 校验
+  ansible.builtin.meta: flush_handlers
+
+- name: 确保 Nexus 与 Nginx 服务开机启动并运行
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop:
+    - nexus
+    - nginx
+
+- name: 等待 Nexus HTTPS 入口就绪
+  ansible.builtin.uri:
+    url: "https://{{ nexus_server_fqdn }}/service/rest/v1/status"
+    validate_certs: true
+    use_proxy: false
+    status_code: 200
+  register: nexus_server_ready
+  until: nexus_server_ready.status == 200
+  retries: 60
+  delay: 5
+
+- name: 配置 Nexus 依赖代理、托管仓库与消费身份
+  ansible.builtin.import_tasks: repositories.yml

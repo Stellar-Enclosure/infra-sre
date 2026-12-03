@@ -1,0 +1,89 @@
+---
+- name: 安装 BIND 与工具包
+  ansible.builtin.dnf:
+    name:
+      - bind
+      - bind-utils
+    state: present
+
+- name: 渲染正向权威区域 {{ dns_server_zone }}
+  ansible.builtin.template:
+    src: forward.zone.j2
+    dest: "/var/named/{{ dns_server_zone }}.zone"
+    owner: root
+    group: named
+    mode: "0640"
+    validate: "named-checkzone {{ dns_server_zone }} %s"
+  notify: 重载 named 区域
+
+- name: 渲染反向权威区域 {{ dns_server_reverse_zone }}
+  ansible.builtin.template:
+    src: reverse.zone.j2
+    dest: "/var/named/{{ dns_server_reverse_zone }}.zone"
+    owner: root
+    group: named
+    mode: "0640"
+    validate: "named-checkzone {{ dns_server_reverse_zone }} %s"
+  notify: 重载 named 区域
+
+- name: 准备面板精确域名的独立 include
+  ansible.builtin.copy:
+    content: "// Managed by k8s-access-dns.yml. No temporary panel zones enabled.\n"
+    dest: "{{ dns_server_console_zone_include }}"
+    owner: root
+    group: named
+    mode: "0640"
+    force: false
+
+- name: 保留第 12 步本机统计配置
+  when: dns_server_statistics_enabled | default(false) | bool
+  block:
+    - name: 声明本机统计 channel
+      ansible.builtin.copy:
+        content: |
+          statistics-channels {
+              inet 127.0.0.1 port 8053 allow { 127.0.0.1; };
+          };
+        dest: /etc/named.cnpl-stage12-statistics.conf
+        owner: root
+        group: named
+        mode: '0640'
+      notify: 重启 named
+
+    - name: 读取 named SELinux 端口
+      ansible.builtin.command: semanage port -l
+      changed_when: false
+      register: dns_server_selinux_ports
+
+    - name: 声明 named 本机统计端口
+      ansible.builtin.command: semanage port -a -t dns_port_t -p tcp 8053
+      when: not ((dns_server_selinux_ports.stdout_lines | select('match', '^dns_port_t[ ]+tcp[ ]') | join(' ')) is search('(^|[^0-9])8053([^0-9]|$)'))
+
+- name: 渲染 /etc/named.conf（仅转发外部，不指回自身）
+  ansible.builtin.template:
+    src: named.conf.j2
+    dest: /etc/named.conf
+    owner: root
+    group: named
+    mode: "0640"
+    validate: "named-checkconf %s"
+  notify: 重启 named
+
+- name: 确保 named 开机启动并运行
+  ansible.builtin.systemd_service:
+    name: named
+    enabled: true
+    state: started
+
+- name: 立即应用 named 变更
+  ansible.builtin.meta: flush_handlers
+
+- name: 验证本机权威解析与外部转发解析正常
+  ansible.builtin.command: "dig +short @{{ dns_server_listen_ip }} {{ item }}"
+  loop:
+    - "gitlab.svc.{{ dns_server_zone }}"
+    - "admin.mgmt.{{ dns_server_zone }}"
+    - "download.rockylinux.org"
+  register: dns_server_dig_check
+  changed_when: false
+  failed_when: dns_server_dig_check.rc != 0 or (dns_server_dig_check.stdout | trim | length == 0)

@@ -1,0 +1,18 @@
+[Unit]
+Description=Read SMART health from the registered PVE SSD
+
+[Service]
+Type=oneshot
+Group=alloy
+ExecStart=/usr/local/libexec/cnpl-stage12-pve-smart-metrics.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ReadWritePaths=/var/lib/cnpl-stage12-pve-textfile
+DevicePolicy=closed
+DeviceAllow=/dev/sda r
+CapabilityBoundingSet=CAP_SYS_RAWIO
+PrivateTmp=yes

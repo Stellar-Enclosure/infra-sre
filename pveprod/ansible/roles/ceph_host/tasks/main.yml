@@ -1,0 +1,65 @@
+---
+- name: 核对候选 OSD 设备稳定路径存在
+  ansible.builtin.stat:
+    path: "{{ ceph_host_osd_by_id }}"
+  register: ceph_host_osd_stat
+
+- name: 断言候选 OSD 块设备存在
+  ansible.builtin.assert:
+    that:
+      - ceph_host_osd_stat.stat.exists
+      - ceph_host_osd_stat.stat.isblk | default(false) or ceph_host_osd_stat.stat.islnk | default(false)
+    fail_msg: "缺少预期 OSD 设备标识 {{ ceph_host_osd_by_id }}"
+    quiet: true
+
+- name: 检查是否尚未初始化 Ceph 集群或宿主机守护进程
+  ansible.builtin.stat:
+    path: /etc/ceph/ceph.conf
+  register: ceph_host_conf_stat
+
+- name: 检查 /var/lib/ceph 是否已有 cephadm 部署目录
+  ansible.builtin.find:
+    paths: /var/lib/ceph
+    file_type: directory
+    depth: 1
+    patterns: "*-*-*"
+  register: ceph_host_fsid_dirs
+  failed_when: false
+
+- name: 集群未部署前复核候选 OSD 盘仍为原始空盘
+  ansible.builtin.script: "{{ role_path }}/../../scripts/check-raw-osd-disk.py --expected-gib {{ cnpl_osd_disk_expected_gib | default(80) }}"
+  args:
+    executable: python3
+  changed_when: false
+  check_mode: false
+  when:
+    - not ceph_host_conf_stat.stat.exists
+    - (ceph_host_fsid_dirs.matched | default(0) | int) == 0
+
+- name: 安装锁定版本的 Podman、lvm2、gdisk 与 cephadm 20.2.5（经 Nexus 私服）
+  ansible.builtin.dnf:
+    name: "{{ ceph_host_packages }}"
+    state: present
+
+- name: 确保 /etc/ceph 目录存在
+  ansible.builtin.file:
+    path: /etc/ceph
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: 核对 Podman 版本与可用性
+  ansible.builtin.command: podman --version
+  register: ceph_host_podman_ver
+  changed_when: false
+
+- name: 检查本地 Podman 是否已缓存 Ceph 镜像
+  ansible.builtin.command: "podman image exists {{ ceph_host_image }}"
+  register: ceph_host_img_exists
+  changed_when: false
+  failed_when: false
+
+- name: 从 Harbor 拉取锁定版本 Ceph 镜像至本地 Podman 存储
+  ansible.builtin.command: "podman pull {{ ceph_host_image }}"
+  when: ceph_host_img_exists.rc != 0

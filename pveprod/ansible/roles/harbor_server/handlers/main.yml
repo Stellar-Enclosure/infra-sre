@@ -1,0 +1,26 @@
+---
+- name: 重新加载 systemd
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+- name: 重启 Docker 服务
+  ansible.builtin.systemd_service:
+    name: docker
+    daemon_reload: true
+    state: restarted
+
+- name: 重启 Harbor 服务
+  ansible.builtin.systemd_service:
+    name: cnpl-harbor
+    daemon_reload: true
+    state: restarted
+
+- name: 校验并重载 Nginx
+  ansible.builtin.command: nginx -t
+  changed_when: false
+  notify: 重载 Nginx 服务
+
+- name: 重载 Nginx 服务
+  ansible.builtin.systemd_service:
+    name: nginx
+    state: reloaded

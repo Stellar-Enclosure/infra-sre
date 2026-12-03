@@ -1,0 +1,27 @@
+apiVersion: metallb.io/v1beta1
+kind: IPAddressPool
+metadata:
+  name: prodpve92-business
+  namespace: metallb-system
+  labels: {app.kubernetes.io/part-of: cnpl-0706}
+spec:
+  addresses:
+    - 172.22.92.201-172.22.92.210
+  autoAssign: true
+---
+apiVersion: metallb.io/v1beta1
+kind: L2Advertisement
+metadata:
+  name: prodpve92-business
+  namespace: metallb-system
+  labels: {app.kubernetes.io/part-of: cnpl-0706}
+spec:
+  ipAddressPools:
+    - prodpve92-business
+  interfaces:
+    - ens18
+  nodeSelectors:
+    - matchExpressions:
+        - key: kubernetes.io/hostname
+          operator: In
+          values: [infra01, infra02]

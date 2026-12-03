@@ -1,0 +1,52 @@
+---
+- name: 核对本节点状态来自本轮前检
+  ansible.builtin.assert:
+    that: k8s_cluster_node_state.stdout | default('') in ['fresh', 'joined']
+    quiet: true
+
+- name: 新节点通过短时凭据加入集群
+  ansible.builtin.include_tasks: join-new.yml
+  when: k8s_cluster_node_state.stdout == 'fresh'
+
+- name: 等待 node、预期内网地址及正确的 kube-controller-manager PodCIDR
+  ansible.builtin.command:
+    argv: >-
+      {{ k8s_cluster_kubectl_vip + ['get', 'node', inventory_hostname, '-o',
+      'jsonpath={.status.addresses[?(@.type=="InternalIP")].address}{" "}{.spec.podCIDR}'] }}
+  delegate_to: cp01
+  register: k8s_cluster_discovered_node
+  until: >-
+    k8s_cluster_discovered_node.rc == 0 and
+    k8s_cluster_discovered_node.stdout is match(k8s_cluster_node_podcidr_pattern)
+  vars:
+    k8s_cluster_node_podcidr_pattern: '^{{ hostvars[inventory_hostname].ansible_host | regex_escape }} 10\.244\.([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])\.0/24$'
+  delay: 3
+  retries: 30
+  changed_when: false
+
+- name: 登记工作节点的 infra、storage 或 worker 标签
+  ansible.builtin.command:
+    argv: "{{ k8s_cluster_kubectl_vip + ['label', 'node', inventory_hostname, 'node-role.kubernetes.io/' ~ hostvars[inventory_hostname].k8s_node_role_name ~ '=', '--overwrite'] }}"
+  delegate_to: cp01
+  register: k8s_cluster_node_label
+  changed_when: k8s_cluster_node_label.stdout is search(' labeled$')
+  when: "'control_plane' not in group_names"
+
+- name: 检查 storage 污点在入群时已生效
+  ansible.builtin.command:
+    argv: >-
+      {{ k8s_cluster_kubectl_vip + ['get', 'node', inventory_hostname, '-o',
+      'jsonpath={.spec.taints[?(@.key=="' ~ k8s_cluster_storage_taint ~ '")].effect}'] }}
+  delegate_to: cp01
+  register: k8s_cluster_node_taint
+  changed_when: false
+  failed_when: k8s_cluster_node_taint.rc != 0 or k8s_cluster_node_taint.stdout != 'NoSchedule'
+  when: "'storage_nodes' in group_names"
+
+- name: 为已加入的控制平面安装稳态 kube-vip 并核验 etcd
+  ansible.builtin.include_tasks: verify-cp.yml
+  vars:
+    k8s_cluster_expected_etcd_hosts: >-
+      {{ (groups['control_plane'] | select('le', inventory_hostname) | list)
+      | union(hostvars.cp01.k8s_cluster_registered_nodes | map(attribute='metadata.name') | intersect(groups['control_plane'])) }}
+  when: "'control_plane' in group_names"

@@ -1,0 +1,10 @@
+---
+# updates.yml: 独立选择的软件补丁更新入口（默认只检查，传 -e os_updates_apply=true 才执行安装）。
+- name: 检查或执行受控软件更新
+  hosts: all
+  gather_facts: true
+  become: true
+  serial: "{{ updates_serial | default(1) }}"
+  roles:
+    - role: os_updates
+      tags: [os_updates]

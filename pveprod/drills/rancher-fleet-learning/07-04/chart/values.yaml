@@ -1,0 +1,2 @@
+message: "revision-1"
+image: harbor.k8s.internal.egon.top/bootstrap/busybox@sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4

@@ -1,0 +1,5 @@
+{
+  "chart": "oci://harbor.k8s.internal.egon.top/stage12-observability/charts/metrics-server@sha256:e04a5ee6a45365a1c7a1d1ae7e9e472964e84d0e0e8e07a423e9c964e79c6468",
+  "chartArchiveSha256": "c2ca1185c01e6e7f53dd1b7d131f0c9b3fa50e003ed068b784563a1b5a3422a1",
+  "image": "harbor.k8s.internal.egon.top/stage12-observability/metrics-server:v0.9.0@sha256:25d291fde59974547bac6f07fa9d6cf6f5bedd1f19d60c893311c5e741e0a42f"
+}

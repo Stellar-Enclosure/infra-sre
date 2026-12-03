@@ -1,0 +1,116 @@
+---
+- name: 为本次 join 生成短期 token 与证书分发密钥并加入本节点
+  block:
+    - name: 在 cp01 生成本次短期令牌
+      ansible.builtin.command: kubeadm token generate
+      delegate_to: cp01
+      register: k8s_cluster_join_token
+      no_log: true
+      changed_when: false
+
+    - name: 创建短期令牌，得到 kubeadm 原生集群 CA 摘要
+      ansible.builtin.command:
+        argv:
+          - kubeadm
+          - token
+          - create
+          - "{{ k8s_cluster_join_token.stdout }}"
+          - --ttl=15m
+          - --print-join-command
+          - "--kubeconfig={{ k8s_cluster_cp_kubeconfig }}"
+      delegate_to: cp01
+      register: k8s_cluster_join_command
+      no_log: true
+
+    - name: 校验生成的集群发现信息
+      ansible.builtin.assert:
+        that:
+          - k8s_cluster_join_command.stdout.split() | length == 7
+          - k8s_cluster_join_command.stdout.split()[0:3] == ['kubeadm', 'join', k8s_cluster_api_fqdn ~ ':6443']
+          - k8s_cluster_join_command.stdout.split()[3:6] == ['--token', k8s_cluster_join_token.stdout, '--discovery-token-ca-cert-hash']
+          - k8s_cluster_join_command.stdout.split()[6] is match('^sha256:[a-f0-9]{64}$')
+      no_log: true
+
+    - name: 只在控制平面 join 前短时发布证书包
+      ansible.builtin.command:
+        argv: [kubeadm, init, phase, upload-certs, --upload-certs, --config, "{{ k8s_cluster_host_state }}/init.yaml"]
+      delegate_to: cp01
+      register: k8s_cluster_certs_upload
+      no_log: true
+      when: "'control_plane' in group_names"
+
+    - name: 验证提取的证书分发密钥
+      ansible.builtin.assert:
+        that: k8s_cluster_certs_key is match('^[a-f0-9]{64}$')
+      no_log: true
+      when: "'control_plane' in group_names"
+
+    - name: 生成本机私有临时 JoinConfiguration
+      ansible.builtin.template:
+        src: join.yaml.j2
+        dest: "{{ k8s_cluster_host_state }}/join.yaml"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+      diff: false
+
+    - name: 校验 JoinConfiguration
+      ansible.builtin.command:
+        argv: [kubeadm, config, validate, --config, "{{ k8s_cluster_host_state }}/join.yaml"]
+      changed_when: false
+      no_log: true
+
+    - name: 加入本节点并保留仅 root 可读的原始日志
+      ansible.builtin.shell: |
+        set -euo pipefail
+        umask 077
+        mkdir "$CNPL_0704_STATE/join.started"
+        log=$(mktemp "$CNPL_0704_STATE/join.XXXXXXXX.log")
+        printf '%s\n' "$log"
+        kubeadm join --config "$CNPL_0704_STATE/join.yaml" >"$log" 2>&1
+        mv "$CNPL_0704_STATE/join.started" "$CNPL_0704_STATE/join.complete"
+      args:
+        executable: /bin/bash
+      environment:
+        CNPL_0704_STATE: "{{ k8s_cluster_host_state }}"
+      register: k8s_cluster_join_result
+      failed_when: false
+
+    - name: 断言 kubeadm join 完成
+      ansible.builtin.assert:
+        that: k8s_cluster_join_result.rc == 0
+        fail_msg: "kubeadm join 未完成。保留状态和私有日志 {{ k8s_cluster_join_result.stdout | trim }}。"
+        quiet: true
+  rescue:
+    - name: 停止 join 批次并保留失败证据
+      ansible.builtin.fail:
+        msg: >-
+          {{ inventory_hostname }} 的第“{{ ansible_failed_task.name }}”步失败。
+          {{ '私有日志 ' ~ (k8s_cluster_join_result.stdout | trim) if k8s_cluster_join_result is defined else 'kubeadm join 尚未运行。' }}
+  always:
+    - name: 分别清理敏感配置、证书分发 Secret 与令牌
+      block:
+        - name: 删除本机临时 JoinConfiguration
+          ansible.builtin.file:
+            path: "{{ k8s_cluster_host_state }}/join.yaml"
+            state: absent
+          no_log: true
+          diff: false
+      always:
+        - name: 分别撤销短时引导 Secret（从直连 cp01 清理）
+          ansible.builtin.command:
+            argv: >-
+              {{ k8s_cluster_kubectl_vip + ['--server=https://172.22.92.101:6443', '-n', 'kube-system',
+              'delete', 'secret', item, '--ignore-not-found=true'] }}
+          delegate_to: cp01
+          register: k8s_cluster_join_cleanup
+          changed_when: "' deleted' in k8s_cluster_join_cleanup.stdout"
+          no_log: true
+          loop: "{{ token_secret + certs_secret }}"
+          vars:
+            token: "{{ k8s_cluster_join_token.stdout | default('') }}"
+            token_secret: "{{ ['bootstrap-token-' ~ token.split('.')[0]] if token is match('^[a-z0-9]{6}[.][a-z0-9]{16}$') else [] }}"
+            certs_secret: "{{ ['kubeadm-certs'] if ('control_plane' in group_names) and (k8s_cluster_certs_upload.rc is defined) else [] }}"
+  vars:
+    k8s_cluster_certs_key: "{{ k8s_cluster_certs_upload.stdout_lines | default([]) | select('match', '^[a-f0-9]{64}$') | last | default('') }}"

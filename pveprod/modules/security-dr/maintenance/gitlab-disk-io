@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Set or remove the registered GitLab VM's read bandwidth limit."""
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+
+
+HOST = "ProdPVE92"
+VMID = "913"
+BASE = "local-lvm:vm-913-disk-1,discard=on,size=48G"
+READ_MIB = 128
+LIMITED = f"{BASE},mbps_rd={READ_MIB}"
+STATE = Path("/root/.local/state/cnpl/pveprod-gitlab-disk-io")
+API = f"/nodes/{HOST}/qemu/{VMID}"
+QMP = (
+    "use JSON; use PVE::QemuServer::Monitor qw(mon_cmd); "
+    'print encode_json(mon_cmd(913, "qom-get", '
+    'path=>"throttle-drive-scsi0", property=>"limits"));'
+)
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def read_json(*args):
+    return json.loads(subprocess.check_output(args, text=True, timeout=20))
+
+
+def read_vm():
+    config = read_json("pvesh", "get", f"{API}/config", "--current", "1", "--output-format", "json")
+    info = read_json("pvesh", "get", f"{API}/status/current", "--output-format", "json")
+    require(config.get("name") == info.get("name") == "gitlab", "VM identity does not match GitLab")
+    require(config.get("scsihw") == "virtio-scsi-single", "Unexpected SCSI controller")
+    require(info.get("status") == info.get("qmpstatus") == "running" and info.get("pid"),
+            "GitLab VM is not running")
+    require(not config.get("lock"), "GitLab VM has a PVE operation lock")
+    pending = read_json("pvesh", "get", f"{API}/pending", "--output-format", "json")
+    pending = sorted(
+        (item for item in pending if "pending" in item or item.get("delete")),
+        key=lambda item: item["key"],
+    )
+    return {
+        "config": config,
+        "pid": info["pid"],
+        "pending": pending,
+        "limits": read_json("perl", "-e", QMP),
+    }
+
+
+def disk_fields(value):
+    return sorted(value.split(","))
+
+
+def read_cap(state):
+    current_disk = disk_fields(state["config"].get("scsi0", ""))
+    matches = {tuple(disk_fields(value)): limit for value, limit in ((BASE, 0), (LIMITED, READ_MIB))}
+    require(tuple(current_disk) in matches, "GitLab scsi0 settings differ from the registered disk")
+    return matches[tuple(current_disk)]
+
+
+def validate_limits(state, limit_mib):
+    limits = state["limits"]
+    require(limits.get("bps-read") == limit_mib * 1024 * 1024, "Unexpected live read bandwidth limit")
+    for key, value in limits.items():
+        if key == "bps-read" or key.endswith("-length"):
+            continue
+        require(value == 0, f"Unexpected live throttle setting {key}")
+
+
+def report(state, limit_mib):
+    print(json.dumps({
+        "vmid": VMID,
+        "pid": state["pid"],
+        "scsi0": state["config"]["scsi0"],
+        "read_mib_per_second": limit_mib,
+        "write_bps_limit": state["limits"]["bps-write"],
+        "pending_keys": [item["key"] for item in state["pending"]],
+    }, sort_keys=True))
+
+
+def save_rollback(state):
+    STATE.mkdir(parents=True, exist_ok=True)
+    directory = STATE / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    directory.mkdir()
+    shutil.copyfile(f"/etc/pve/qemu-server/{VMID}.conf", directory / f"{VMID}.conf")
+    (directory / "before.json").write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
+    print(f"Snapshot: {directory}", flush=True)
+    return directory
+
+
+def change(before, target, limit_mib):
+    require(all(item["key"] == "balloon" for item in before["pending"]),
+            "Unrelated pending VM settings require review before modifying scsi0")
+    directory = save_rollback(before)
+    subprocess.run(
+        ("qm", "set", VMID, "--digest", before["config"]["digest"], "--scsi0", target),
+        check=True,
+        timeout=30,
+    )
+    after = read_vm()
+    (directory / "after.json").write_text(json.dumps(after, indent=2, sort_keys=True) + "\n")
+    require(after["pid"] == before["pid"], "GitLab QEMU PID changed during the update")
+    require(after["pending"] == before["pending"], "Pending VM settings changed during the update")
+    other_keys = lambda state: {k: v for k, v in state["config"].items() if k not in {"scsi0", "digest"}}
+    require(other_keys(after) == other_keys(before), "Unrelated VM configuration changed")
+    require(read_cap(after) == limit_mib, "GitLab scsi0 configuration did not converge")
+    validate_limits(after, limit_mib)
+    return after
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("check", "apply", "rollback"))
+    args = parser.parse_args()
+    os.umask(0o077)
+    require(os.geteuid() == 0 and socket.gethostname().split(".")[0] == HOST,
+            f"Run as root on {HOST}")
+    state = read_vm()
+    before_limit = read_cap(state)
+    validate_limits(state, before_limit)
+    if args.action == "apply" and before_limit == 0:
+        state = change(state, LIMITED, READ_MIB)
+    elif args.action == "rollback" and before_limit == READ_MIB:
+        state = change(state, BASE, 0)
+    report(state, read_cap(state))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error:
+        raise SystemExit(str(error)) from None

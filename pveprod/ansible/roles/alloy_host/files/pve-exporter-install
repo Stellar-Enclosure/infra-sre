@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+readonly root=$1 digest=$2 archive=$3
+[[ $(hostname -s) == ProdPVE92 && $EUID == 0 ]]
+[[ $root == /opt/cnpl-stage12-pve-exporter/3.10.1/rootfs ]]
+[[ $digest == sha256:1eb52bc60b998d4660fed6f178ebd1f276c4a098d1778e0cc25ff01c23bea0dc ]]
+[[ $archive == /var/lib/cnpl-stage12-host-alloy/pve-exporter.oci.tar && -f $archive && ! -L $archive ]]
+test "$(skopeo inspect --format '{{.Digest}}' "oci-archive:$archive:locked")" = "$digest"
+if [[ -e ${root%/*} ]]; then
+    [[ ! -L ${root%/*} && ! -L $root && -r $root/opt/prometheus-pve-exporter/bin/pve_exporter ]]
+    [[ $(<"${root%/*}/image-digest") == "$digest" ]]
+    if [[ $(stat -c '%u:%a' "$root") == 0:700 ]]; then
+        chmod 0755 "$root"
+        printf 'installed locked root filesystem permissions\n'
+    fi
+    [[ $(stat -c '%u:%a' "$root") == 0:755 ]]
+    exit 0
+fi
+install -d -m 0755 "${root%/*/*}"
+scratch=$(mktemp -d "${root%/*/*}/staging.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+skopeo copy --quiet --preserve-digests "oci-archive:$archive:locked" "oci:$scratch/oci:locked"
+test "$(skopeo inspect --format '{{.Digest}}' "oci:$scratch/oci:locked")" = "$digest"
+umoci unpack --image "$scratch/oci:locked" "$scratch/fs"
+test -x "$scratch/fs/rootfs/opt/prometheus-pve-exporter/bin/pve_exporter"
+printf '%s\n' "$digest" >"$scratch/fs/image-digest"
+chmod 0755 "$scratch/fs" "$scratch/fs/rootfs"
+mv -T -- "$scratch/fs" "${root%/*}"
+printf 'installed locked root filesystem\n'

@@ -1,0 +1,10 @@
+---
+admin_tools_user: ops
+admin_tools_group: ops
+admin_tools_venv: /home/ops/.venvs/cnpl-ansible
+admin_tools_packages:
+  - git
+  - jq
+  - rsync
+  - tar
+  - openssh-clients

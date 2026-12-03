@@ -1,0 +1,125 @@
+---
+# verify-07-02.yml: 步骤 07-02 十节点 Linux 基线、containerd、锁定版本与 CRI 自测只读验收。
+- name: 复用基础基线只读验收
+  ansible.builtin.import_playbook: verify.yml
+
+- name: 步骤 07-02 十节点内核、运行时、防火墙与 host-network CRI 只读验收
+  hosts: k8s_nodes
+  gather_facts: true
+  become: true
+  tasks:
+    - name: 核对 Swap 已完全关闭且 /etc/fstab 无活跃 swap 项
+      ansible.builtin.shell: |
+        set -euo pipefail
+        if [[ -n "$(swapon --noheadings --raw)" ]]; then
+          echo "ACTIVE_SWAP: $(swapon --noheadings --raw)" >&2
+          exit 1
+        fi
+        if grep -Eq '^[^#[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+swap[[:space:]]' /etc/fstab; then
+          echo "FSTAB_SWAP_FOUND" >&2
+          exit 1
+        fi
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+    - name: 核对必需内核模块已加载
+      ansible.builtin.stat:
+        path: "/sys/module/{{ item }}"
+      loop: "{{ k8s_node_kernel_modules }}"
+      register: verify_0702_mods
+      failed_when: not verify_0702_mods.stat.exists
+
+    - name: 核对运行时 sysctl 参数与声明一致
+      ansible.builtin.command: "sysctl -n {{ item.key }}"
+      loop: "{{ k8s_node_sysctls | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      register: verify_0702_sysctls
+      changed_when: false
+      failed_when: (verify_0702_sysctls.stdout | trim) != (item.value | string)
+
+    - name: 核对锁定版本的运行时与 Kubernetes RPM 已精确安装
+      ansible.builtin.shell: |
+        set -euo pipefail
+        rpm -q "{{ item }}" >/dev/null
+      loop: "{{ k8s_node_locked_packages }}"
+      changed_when: false
+
+    - name: 核对 containerd 与 kubelet 服务状态
+      ansible.builtin.systemd_service:
+        name: "{{ item.name }}"
+      register: verify_0702_svcs
+      loop:
+        - {name: containerd, active: active}
+        - {name: kubelet, active: any}
+      failed_when: >-
+        (verify_0702_svcs.status.UnitFileState != 'enabled') or
+        (item.active == 'active' and verify_0702_svcs.status.ActiveState != 'active')
+
+    - name: 核对 containerd 生效配置（SystemdCgroup、SELinux、certs.d 与 sandbox 镜像）
+      ansible.builtin.shell: |
+        set -euo pipefail
+        dump="$(containerd config dump)"
+        grep -q "SystemdCgroup = true" <<<"$dump"
+        grep -q "enable_selinux = true" <<<"$dump"
+        grep -Eq "config_path = ['\"]{{ k8s_node_containerd_certs_dir }}['\"]" <<<"$dump"
+        grep -Eq "sandbox = ['\"]{{ k8s_node_sandbox_image }}['\"]" <<<"$dump"
+        test -f "{{ k8s_node_containerd_certs_dir }}/{{ k8s_node_harbor_fqdn }}/hosts.toml"
+        test -f "{{ k8s_node_containerd_certs_dir }}/{{ k8s_node_harbor_fqdn }}/ca.crt"
+        test -f /etc/cnpl/kubelet-node-reservation.yaml
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+    - name: 核对控制平面节点额外防火墙端口（6443 与 2379-2380）已持久化放行
+      when: "'control_plane' in group_names"
+      ansible.builtin.shell: |
+        set -euo pipefail
+        firewall-cmd --zone="{{ host_firewall_zone }}" --query-rich-rule='rule family="ipv4" source address="172.22.92.0/24" port port="6443" protocol="tcp" accept' >/dev/null
+        firewall-cmd --permanent --zone="{{ host_firewall_zone }}" --query-rich-rule='rule family="ipv4" source address="172.22.92.0/24" port port="6443" protocol="tcp" accept' >/dev/null
+        firewall-cmd --zone="{{ host_firewall_zone }}" --query-rich-rule='rule family="ipv4" source ipset="cnpl-k8s-cp" port port="2379-2380" protocol="tcp" accept' >/dev/null
+        firewall-cmd --permanent --zone="{{ host_firewall_zone }}" --query-rich-rule='rule family="ipv4" source ipset="cnpl-k8s-cp" port port="2379-2380" protocol="tcp" accept' >/dev/null
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+    - name: 复核 storage 节点 OSD 候选盘未被节点初始化改动
+      when: "'storage_nodes' in group_names"
+      ansible.builtin.script: "{{ playbook_dir }}/../scripts/check-raw-osd-disk.py --expected-gib {{ cnpl_osd_disk_expected_gib | default(80) }}"
+      args:
+        executable: python3
+      changed_when: false
+
+    - name: 执行 host-network CRI 容器自测与 SELinux AVC 核验
+      ansible.builtin.script: >-
+        {{ playbook_dir }}/../scripts/verify-cri-hostnet.py
+        --sandbox-image {{ k8s_node_sandbox_image }}
+        --test-image {{ k8s_node_test_image }}
+      args:
+        executable: python3
+      register: verify_0702_cri_raw
+      changed_when: false
+
+    - name: 解析 CRI 自测结果
+      ansible.builtin.set_fact:
+        verify_0702_cri: "{{ verify_0702_cri_raw.stdout | from_json }}"
+
+    - name: 汇总并打印十节点 CRI 自测、版本与资源预留摘要
+      delegate_to: admin
+      become: false
+      run_once: true
+      vars:
+        cri_summary: >-
+          {%- set out = {} -%}
+          {%- for h in ansible_play_hosts | sort -%}
+          {%- set _ = out.update({h: hostvars[h]['verify_0702_cri']}) -%}
+          {%- endfor -%}
+          {{ out }}
+      ansible.builtin.debug:
+        msg:
+          verified_k8s_nodes: "{{ ansible_play_hosts | sort }}"
+          locked_packages: "{{ k8s_node_locked_packages }}"
+          sandbox_image: "{{ k8s_node_sandbox_image }}"
+          test_image: "{{ k8s_node_test_image }}"
+          cri_results: "{{ cri_summary }}"

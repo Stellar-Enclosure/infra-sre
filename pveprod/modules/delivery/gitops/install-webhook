@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "$0")"
+export KUBECONFIG=/home/ops/.kube/pveprod-07-04.conf
+[[ "$(hostname -s)" == admin && "$(id -un)" == ops ]]
+[[ "$(kubectl get ns kube-system -o jsonpath='{.metadata.uid}')" == d0273516-a649-4372-8292-01e7b69f9b79 ]]
+host=admin.mgmt.internal.egon.top
+pki="$HOME/.cnpl-pki/issued/$host"
+if [[ ! -f "$pki/fullchain.crt" ]]; then
+  "$HOME/cnpl-pveprod/ansible/scripts/manage-pki.sh" issue "$host" 172.22.92.15
+fi
+openssl verify -CAfile "$HOME/.cnpl-pki/root/ca.crt" -verify_hostname "$host" "$pki/server.crt"
+python3 webhook.py secret
+sudo -n install -d -m 0755 /opt/cnpl-stage11-webhook
+sudo -n install -d -m 0700 /etc/cnpl-stage11-webhook
+sudo -n install -m 0644 webhook-relay.py /opt/cnpl-stage11-webhook/webhook-relay.py
+sudo -n install -m 0644 stage11-webhook.service /etc/systemd/system/stage11-webhook.service
+sudo -n install -m 0600 "$pki/fullchain.crt" /etc/cnpl-stage11-webhook/tls.crt
+sudo -n install -m 0600 "$pki/server.key" /etc/cnpl-stage11-webhook/tls.key
+sudo -n install -m 0600 "$HOME/.cnpl-secrets/pveprod11-demo-webhook.token" /etc/cnpl-stage11-webhook/token
+sudo -n restorecon -R /opt/cnpl-stage11-webhook /etc/cnpl-stage11-webhook /etc/systemd/system/stage11-webhook.service
+rule='rule family="ipv4" source address="172.22.92.13/32" port port="9443" protocol="tcp" accept'
+sudo -n firewall-cmd --zone=public --permanent --add-rich-rule="$rule"
+sudo -n firewall-cmd --zone=public --add-rich-rule="$rule"
+sudo -n systemctl daemon-reload
+sudo -n systemctl enable stage11-webhook.service
+sudo -n systemctl restart stage11-webhook.service
+sudo -n systemctl is-active stage11-webhook.service
+ssh -i "$HOME/.ssh/cnpl_pve9_deploy" -o IdentitiesOnly=yes -o BatchMode=yes ops@172.22.92.13 \
+  'sudo -n gitlab-rails runner -' < webhook-gitlab.rb
+python3 webhook.py hook

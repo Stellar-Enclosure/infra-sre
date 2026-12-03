@@ -1,0 +1,5 @@
+helm:
+  chart: ./chart
+  releaseName: cnpl-fleet-web
+  values:
+    message: "fleet-07-04"

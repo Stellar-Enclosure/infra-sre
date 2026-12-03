@@ -1,0 +1,21 @@
+include:
+  - local: /ci/release.yml
+
+variables:
+  BASELINE_COMPONENT: java
+  BASELINE_CHART: chart/baseline-java
+  BASELINE_IMAGE_REPOSITORY: harbor.k8s.internal.egon.top/baseline-java/java
+
+verify:
+  extends: .baseline-verify
+  stage: verify
+  image: harbor.k8s.internal.egon.top/stage11-platform/maven@sha256:f7a001464b6701e5f9f3ec790d80ee7ed9fb19cefe7f71fd9b4180d711ce9f94
+  tags: [stage11-release]
+  script:
+    - ci/verify-java
+  artifacts:
+    expire_in: 1 day
+    paths:
+      - target/baseline.jar
+    reports:
+      junit: target/surefire-reports/TEST-*.xml

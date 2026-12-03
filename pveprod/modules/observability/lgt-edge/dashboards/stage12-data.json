@@ -1,0 +1,2220 @@
+{
+  "uid": "stage12-data",
+  "title": "PostgreSQL · Redis · RabbitMQ",
+  "description": "PVE 生产平台观测。容量、告警与采集状态使用统一口径。时间显示采用浏览器时区。",
+  "tags": [
+    "pveprod",
+    "stage12",
+    "sre"
+  ],
+  "schemaVersion": 39,
+  "version": 2,
+  "editable": false,
+  "timezone": "browser",
+  "refresh": "30s",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "namespace",
+        "label": "命名空间",
+        "type": "query",
+        "hide": 0,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "refresh": 2,
+        "sort": 1,
+        "datasource": {
+          "type": "prometheus",
+          "uid": "stage12-prometheus"
+        },
+        "query": {
+          "query": "label_values(up{namespace=~\"data-(prod|test)\"}, namespace)",
+          "refId": "StandardVariableQuery"
+        },
+        "definition": "label_values(up{namespace=~\"data-(prod|test)\"}, namespace)"
+      },
+      {
+        "name": "cnpg_cluster",
+        "label": "PG 集群",
+        "type": "query",
+        "hide": 0,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "refresh": 2,
+        "sort": 1,
+        "datasource": {
+          "type": "prometheus",
+          "uid": "stage12-prometheus"
+        },
+        "query": {
+          "query": "label_values(pg_up{job=\"cnpg-pgsql\",namespace=~\"${namespace:regex}\"}, cnpg_cluster)",
+          "refId": "StandardVariableQuery"
+        },
+        "definition": "label_values(pg_up{job=\"cnpg-pgsql\",namespace=~\"${namespace:regex}\"}, cnpg_cluster)"
+      },
+      {
+        "name": "redis_node",
+        "label": "Redis 节点",
+        "type": "query",
+        "hide": 0,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "refresh": 2,
+        "sort": 1,
+        "datasource": {
+          "type": "prometheus",
+          "uid": "stage12-prometheus"
+        },
+        "query": {
+          "query": "label_values(redis_up{job=\"redis\",namespace=~\"${namespace:regex}\"}, redis_node)",
+          "refId": "StandardVariableQuery"
+        },
+        "definition": "label_values(redis_up{job=\"redis\",namespace=~\"${namespace:regex}\"}, redis_node)"
+      },
+      {
+        "name": "vhost",
+        "label": "RabbitMQ Vhost",
+        "type": "query",
+        "hide": 0,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "refresh": 2,
+        "sort": 1,
+        "datasource": {
+          "type": "prometheus",
+          "uid": "stage12-prometheus"
+        },
+        "query": {
+          "query": "label_values(rabbitmq_detailed_queue_messages{namespace=~\"${namespace:regex}\"}, vhost)",
+          "refId": "StandardVariableQuery"
+        },
+        "definition": "label_values(rabbitmq_detailed_queue_messages{namespace=~\"${namespace:regex}\"}, vhost)"
+      },
+      {
+        "name": "queue",
+        "label": "队列",
+        "type": "query",
+        "hide": 0,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "refresh": 2,
+        "sort": 1,
+        "datasource": {
+          "type": "prometheus",
+          "uid": "stage12-prometheus"
+        },
+        "query": {
+          "query": "label_values(rabbitmq_detailed_queue_messages{namespace=~\"${namespace:regex}\",vhost=~\"${vhost:regex}\"}, queue)",
+          "refId": "StandardVariableQuery"
+        },
+        "definition": "label_values(rabbitmq_detailed_queue_messages{namespace=~\"${namespace:regex}\",vhost=~\"${vhost:regex}\"}, queue)"
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "title": "平台总览 · 告警与恢复",
+      "type": "link",
+      "url": "https://grafana.k8s.internal.egon.top/d/stage12-overview",
+      "targetBlank": false,
+      "includeVars": false,
+      "keepTime": true
+    },
+    {
+      "title": "外围主机 · 容量与入口",
+      "type": "link",
+      "url": "https://grafana.k8s.internal.egon.top/d/stage12-hosts",
+      "targetBlank": false,
+      "includeVars": false,
+      "keepTime": true
+    },
+    {
+      "title": "Kubernetes · 节点与工作负载",
+      "type": "link",
+      "url": "https://grafana.k8s.internal.egon.top/d/stage12-cluster",
+      "targetBlank": false,
+      "includeVars": false,
+      "keepTime": true
+    },
+    {
+      "title": "Ceph · 容量与数据路径",
+      "type": "link",
+      "url": "https://grafana.k8s.internal.egon.top/d/stage12-ceph",
+      "targetBlank": false,
+      "includeVars": false,
+      "keepTime": true
+    },
+    {
+      "title": "交付平台 · GitLab 与 Argo",
+      "type": "link",
+      "url": "https://grafana.k8s.internal.egon.top/d/stage12-delivery",
+      "targetBlank": false,
+      "includeVars": false,
+      "keepTime": true
+    },
+    {
+      "title": "Baseline Demo · RED 与 SLO",
+      "type": "link",
+      "url": "https://grafana.k8s.internal.egon.top/d/stage12-demo-red",
+      "targetBlank": false,
+      "includeVars": false,
+      "keepTime": true
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "数据服务概览",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "id": 2,
+      "title": "PG SQL 探针",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "异常",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "正常",
+                  "color": "green"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "pg_up{job=\"cnpg-pgsql\",namespace=~\"${namespace:regex}\",cnpg_cluster=~\"${cnpg_cluster:regex}\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{cnpg_cluster}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "60s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "PG 每 Pod 采集错误",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by(namespace,cnpg_cluster,pod)({__name__=~\"cnpg_(last_error|collector_last_collection_error)\",job=\"cnpg\",namespace=~\"${namespace:regex}\",cnpg_cluster=~\"${cnpg_cluster:regex}\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{pod}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Redis Cluster 状态",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "异常",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "正常",
+                  "color": "green"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min by(namespace,redis_cluster)(redis_cluster_state{job=\"redis\",namespace=~\"${namespace:regex}\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{redis_cluster}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "RabbitMQ Ready 副本",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 2
+              },
+              {
+                "color": "green",
+                "value": 3
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "cnpl_kube_statefulset_replicas_ready{namespace=~\"${namespace:regex}\",statefulset=~\"rabbitmq-.*-server\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{statefulset}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "row",
+      "title": "PostgreSQL · 连接、复制与归档",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 5
+      }
+    },
+    {
+      "id": 7,
+      "title": "连接占 max_connections 比例",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.85
+              }
+            ]
+          },
+          "mappings": [],
+          "min": 0,
+          "max": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "cnpl_pg_connections_ratio{namespace=~\"${namespace:regex}\",cnpg_cluster=~\"${cnpg_cluster:regex}\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{cnpg_cluster}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "60s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "主库观测的最大复制延迟",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 30
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "cnpl_pg_replication_lag_seconds{namespace=~\"${namespace:regex}\",cnpg_cluster=~\"${cnpg_cluster:regex}\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{cnpg_cluster}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "60s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "WAL 10m 归档失败次数",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 14
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(namespace,cnpg_cluster)(increase(cnpg_pg_stat_archiver_failed_count{job=\"cnpg-pgsql\",namespace=~\"${namespace:regex}\",cnpg_cluster=~\"${cnpg_cluster:regex}\"}[10m]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{cnpg_cluster}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "60s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "待归档 WAL",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 14
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 8
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by(namespace,cnpg_cluster,pod)(cnpg_collector_pg_wal_archive_status{value=\"ready\",namespace=~\"${namespace:regex}\",cnpg_cluster=~\"${cnpg_cluster:regex}\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{pod}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "CNPG 当前查询错误明细",
+      "type": "table",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "errorUserQueries 包含查询名与错误；该计数由 exporter 每次刷新重置，展示当前值。",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 22
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Value",
+            "desc": true
+          }
+        ],
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "cnpg_errors_total{job=\"cnpg\",namespace=~\"${namespace:regex}\",cnpg_cluster=~\"${cnpg_cluster:regex}\"} > 0",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{instance}}",
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "row",
+      "title": "Redis · 槽位、内存与流量",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 30
+      }
+    },
+    {
+      "id": 13,
+      "title": "可用槽位 / 16384",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 31
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min by(namespace,redis_cluster)(redis_cluster_slots_ok{job=\"redis\",namespace=~\"${namespace:regex}\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{redis_cluster}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "title": "内存 used / maxmemory",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "maxmemory=0 表示未限制，另看内存字节面板。",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 31
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "min": 0,
+          "max": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "redis_memory_used_bytes{job=\"redis\",namespace=~\"${namespace:regex}\",redis_node=~\"${redis_node:regex}\"}/on(namespace,redis_cluster,redis_node) (redis_memory_max_bytes{job=\"redis\",namespace=~\"${namespace:regex}\",redis_node=~\"${redis_node:regex}\"} > 0)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{redis_node}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "title": "内存使用量",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 39
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "redis_memory_used_bytes{job=\"redis\",namespace=~\"${namespace:regex}\",redis_node=~\"${redis_node:regex}\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{redis_node}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "title": "当前客户端连接",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 39
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "redis_connected_clients{job=\"redis\",namespace=~\"${namespace:regex}\",redis_node=~\"${redis_node:regex}\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{redis_node}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "title": "缓存命中率",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 47
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "min": 0,
+          "max": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(namespace,redis_cluster)(rate(redis_keyspace_hits_total{job=\"redis\",namespace=~\"${namespace:regex}\",redis_node=~\"${redis_node:regex}\"}[$__rate_interval])) / clamp_min(sum by(namespace,redis_cluster)(rate(redis_keyspace_hits_total{job=\"redis\",namespace=~\"${namespace:regex}\",redis_node=~\"${redis_node:regex}\"}[$__rate_interval]) + rate(redis_keyspace_misses_total{job=\"redis\",namespace=~\"${namespace:regex}\",redis_node=~\"${redis_node:regex}\"}[$__rate_interval])),0.000001)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{redis_cluster}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "title": "驱逐速率",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 47
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(redis_evicted_keys_total{job=\"redis\",namespace=~\"${namespace:regex}\",redis_node=~\"${redis_node:regex}\"}[$__rate_interval])",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{redis_node}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "type": "row",
+      "title": "RabbitMQ · 复制与消息",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 55
+      }
+    },
+    {
+      "id": 20,
+      "title": "Quorum 待提交日志",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 56
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 100
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by(namespace,pod,vhost,queue)(rabbitmq_detailed_raft_last_written_index{queue!=\"\",namespace=~\"${namespace:regex}\",queue=~\"${queue:regex}\",vhost=~\"${vhost:regex}\"}-rabbitmq_detailed_raft_commit_index{queue!=\"\",namespace=~\"${namespace:regex}\",queue=~\"${queue:regex}\",vhost=~\"${vhost:regex}\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{pod}} {{queue}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "title": "队列 ready / unacked",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 56
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by(namespace,vhost,queue)(rabbitmq_detailed_queue_messages_ready{namespace=~\"${namespace:regex}\",vhost=~\"${vhost:regex}\",queue=~\"${queue:regex}\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{vhost}} {{queue}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        },
+        {
+          "refId": "B",
+          "expr": "max by(namespace,vhost,queue)(rabbitmq_detailed_queue_messages_unacked{namespace=~\"${namespace:regex}\",vhost=~\"${vhost:regex}\",queue=~\"${queue:regex}\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{vhost}} {{queue}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "title": "已确认死信转送 / 5m",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "环境级确认转送，不带队列标签。",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 64
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(namespace)(increase(rabbitmq_global_messages_dead_lettered_confirmed_total{job=\"rabbitmq\",scrape_endpoint=\"summary\",dead_letter_strategy=\"at_least_once\",queue_type=\"rabbit_quorum_queue\",namespace=~\"${namespace:regex}\"}[5m]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "title": "DLQ 当前总深度",
+      "type": "table",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "ready + unacked；持续非空时长由告警状态记录，队列元数据无队头时间。",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 64
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Value",
+            "desc": true
+          }
+        ],
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by(namespace,vhost,queue)(rabbitmq_detailed_queue_messages{namespace=~\"${namespace:regex}\",queue=~\".*(dlq|dead).*\",vhost=~\"${vhost:regex}\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{instance}}",
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "title": "队列消费者",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 72
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by(namespace,vhost,queue)(rabbitmq_detailed_queue_consumers{namespace=~\"${namespace:regex}\",vhost=~\"${vhost:regex}\",queue=~\"${queue:regex}\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{queue}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 25,
+      "title": "队列投递 / ACK / 重投速率",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 72
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(namespace,vhost,queue)(rate(rabbitmq_detailed_queue_messages_delivered_total{namespace=~\"${namespace:regex}\",vhost=~\"${vhost:regex}\",queue=~\"${queue:regex}\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{queue}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by(namespace,vhost,queue)(rate(rabbitmq_detailed_queue_messages_acked_total{namespace=~\"${namespace:regex}\",vhost=~\"${vhost:regex}\",queue=~\"${queue:regex}\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{queue}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        },
+        {
+          "refId": "C",
+          "expr": "sum by(namespace,vhost,queue)(rate(rabbitmq_detailed_queue_messages_redelivered_total{namespace=~\"${namespace:regex}\",vhost=~\"${vhost:regex}\",queue=~\"${queue:regex}\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{queue}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 26,
+      "title": "Broker 发布 / 投递 / ACK 速率",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "Broker 汇总口径，未按 queue 或 vhost 分摊。",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 80
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(namespace)(rate(rabbitmq_queue_messages_published_total{job=\"rabbitmq\",scrape_endpoint=\"summary\",namespace=~\"${namespace:regex}\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by(namespace)(rate(rabbitmq_queue_messages_delivered_total{job=\"rabbitmq\",scrape_endpoint=\"summary\",namespace=~\"${namespace:regex}\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        },
+        {
+          "refId": "C",
+          "expr": "sum by(namespace)(rate(rabbitmq_queue_messages_acked_total{job=\"rabbitmq\",scrape_endpoint=\"summary\",namespace=~\"${namespace:regex}\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    }
+  ]
+}

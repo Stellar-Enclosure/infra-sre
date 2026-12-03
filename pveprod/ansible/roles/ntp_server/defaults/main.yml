@@ -1,0 +1,13 @@
+---
+ntp_server_sources:
+  - type: pool
+    address: 2.rocky.pool.ntp.org
+    options: iburst
+  - type: server
+    address: ntp.aliyun.com
+    options: iburst
+
+# 05 阶段 dns 首次初始化仅向上游同步，暂不向其他机器提供 NTP（06 部署验收后再开启并声明防火墙规则）。
+ntp_server_serve_clients: false
+ntp_server_allow_cidrs: []
+ntp_server_local_stratum: 10

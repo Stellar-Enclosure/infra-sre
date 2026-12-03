@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# bootstrap-admin: 在 admin VM 上安装或显式升级 Ansible 控制端（不锁定补丁版本）。
+# - 默认运行：若控制端已健康则仅做只读自检，不执行安装或升级；首次缺失时安装最新兼容稳定版。
+# - --upgrade：重新查询软件源并构建候选 venv 与 collections，全部校验通过后再切换，失败保留原环境。
+
+MODE="ensure"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --upgrade)
+      MODE="upgrade"
+      shift
+      ;;
+    -h|--help)
+      cat <<'USAGE'
+用法: ./bootstrap-admin [--upgrade]
+  默认（无参数）: 控制端已健康时仅执行只读自检；未安装时安装当前 Python 支持的最新稳定版 ansible-core 与兼容的最新稳定版 ansible.posix。
+  --upgrade     : 重新查询软件源解析最新稳定依赖，先在候选环境完成验证，再安全切换，保留失败回退能力。
+环境变量:
+  CNPL_ANSIBLE_VENV     目标 venv 目录（默认 /home/ops/.venvs/cnpl-ansible）
+  CNPL_BOOTSTRAP_CACHE  下载缓存目录（默认 /home/ops/.cache/cnpl-bootstrap，仅用于加速下载）
+  CNPL_PIP_INDEX_URL    可选自定义 PyPI 源（保持 TLS 校验，不在日志输出凭据）
+  CNPL_GALAXY_SERVER    可选 Galaxy 服务地址（私服接入后自动使用 Nexus）
+  CNPL_BOOTSTRAP_ALLOW_PUBLIC=1  仅用于首次自举或私服故障恢复，显式允许公网源
+  CNPL_VMS_YAML         可选 VM 台账路径
+USAGE
+      exit 0
+      ;;
+    *)
+      echo "ERROR: 未知参数: $1（使用 --help 查看用法）" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ "$(id -u)" -eq 0 ]]; then
+  echo "ERROR: 请以普通运维用户 ops 运行 bootstrap-admin，不要直接用 root 运行。" >&2
+  exit 1
+fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+PVEPROD_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+VENV_DIR="${CNPL_ANSIBLE_VENV:-/home/ops/.venvs/cnpl-ansible}"
+COLLECTIONS_DIR="$SCRIPT_DIR/collections"
+CACHE_DIR="${CNPL_BOOTSTRAP_CACHE:-/home/ops/.cache/cnpl-bootstrap}"
+ANSIBLE_REQ="$SCRIPT_DIR/requirements.txt"
+HELPER="$SCRIPT_DIR/scripts/bootstrap-helper.py"
+# 私服接入后的日常升级沿用受管配置，显式恢复模式保留独立引导路径。
+if [[ "${CNPL_BOOTSTRAP_ALLOW_PUBLIC:-0}" == "1" ]]; then
+  export PIP_CONFIG_FILE=/dev/null
+  export PIP_INDEX_URL=https://pypi.org/simple
+  export PIP_EXTRA_INDEX_URL=""
+  unset CNPL_PIP_INDEX_URL CNPL_GALAXY_TOKEN ANSIBLE_GALAXY_SERVER_LIST
+  CNPL_GALAXY_SERVER=https://galaxy.ansible.com
+elif [[ -r "$HOME/.config/cnpl-dependencies/env.sh" ]]; then
+  source "$HOME/.config/cnpl-dependencies/env.sh"
+  CNPL_PIP_INDEX_URL="$PIP_INDEX_URL"
+fi
+GALAXY_URL="${CNPL_GALAXY_SERVER:-https://galaxy.ansible.com}"
+
+sanitize_url() {
+  python3 -c '
+import sys, urllib.parse
+u = urllib.parse.urlsplit(sys.argv[1])
+host = u.hostname or ""
+if u.port: host = f"{host}:{u.port}"
+print(urllib.parse.urlunsplit((u.scheme, host, u.path, "", "")))
+' "$1"
+}
+
+echo "[1/5] 检查主机 Python 与基础命令..."
+if ! command -v python3 >/dev/null 2>&1; then
+  sudo dnf install -y python3
+fi
+python3 - <<'PY'
+import sys
+assert sys.version_info >= (3, 12), f"Python >= 3.12 required, got {sys.version}"
+print(f"host_python={sys.version.split()[0]}")
+PY
+
+for pkg in tar curl rsync; do
+  if ! rpm -q "$pkg" >/dev/null 2>&1; then
+    sudo dnf install -y "$pkg"
+  fi
+done
+
+# 若为普通运行且现有控制端已完整通过自检，则只做自检、不安装或升级
+if [[ "$MODE" == "ensure" && -x "$VENV_DIR/bin/python" && -d "$COLLECTIONS_DIR/ansible_collections/ansible/posix" ]]; then
+  echo "[2/5] 检测到现有控制端，执行只读自检（不安装或升级）..."
+  if "$VENV_DIR/bin/python" "$HELPER" verify-env \
+      --venv "$VENV_DIR" \
+      --collections "$COLLECTIONS_DIR" \
+      --ansible-dir "$SCRIPT_DIR"; then
+    echo "控制端自检通过。如需显式升级，请运行: $0 --upgrade"
+    exit 0
+  fi
+  echo "ERROR: 现有控制端自检失败；请修复或显式运行 '$0 --upgrade' 重建校验。" >&2
+  exit 1
+fi
+
+mkdir -p "$(dirname "$VENV_DIR")" "$CACHE_DIR"
+
+PRE_CORE="none"
+PRE_POSIX="none"
+PRE_FREEZE=""
+if [[ -x "$VENV_DIR/bin/python" ]]; then
+  PRE_CORE="$("$VENV_DIR/bin/python" -c 'import importlib.metadata; print(importlib.metadata.version("ansible-core"))' 2>/dev/null || echo none)"
+  PRE_FREEZE="$("$VENV_DIR/bin/python" -m pip freeze 2>/dev/null || true)"
+fi
+if [[ -f "$COLLECTIONS_DIR/ansible_collections/ansible/posix/MANIFEST.json" ]]; then
+  PRE_POSIX="$(python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get("collection_info") or {}).get("version","none"))' "$COLLECTIONS_DIR/ansible_collections/ansible/posix/MANIFEST.json" 2>/dev/null || echo none)"
+fi
+
+STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/cnpl-bootstrap-staging.XXXXXX")"
+CANDIDATE_VENV="$STAGING_DIR/venv"
+CANDIDATE_WHEELS="$STAGING_DIR/wheels"
+CANDIDATE_COLS="$STAGING_DIR/collections"
+mkdir -p "$CANDIDATE_WHEELS" "$CANDIDATE_COLS"
+
+cleanup_staging() {
+  rm -rf "$STAGING_DIR"
+}
+trap cleanup_staging EXIT
+
+echo "[2/5] 在隔离候选目录准备并解析最新稳定版 ansible-core..."
+python3 -m venv "$CANDIDATE_VENV"
+if ! "$CANDIDATE_VENV/bin/python" -m pip --version >/dev/null 2>&1; then
+  "$CANDIDATE_VENV/bin/python" -m ensurepip --upgrade
+fi
+
+PIP_SOURCE="https://pypi.org/simple"
+PIP_ARGS=(--timeout 60 --retries 5 --only-binary=:all:)
+if [[ -n "${CNPL_PIP_INDEX_URL:-}" ]]; then
+  PIP_SOURCE="$(sanitize_url "$CNPL_PIP_INDEX_URL")"
+  export PIP_INDEX_URL="$CNPL_PIP_INDEX_URL"
+  export PIP_EXTRA_INDEX_URL=""
+fi
+
+# --upgrade 或首次安装均必须在线查询软件源；旧缓存仅作为加速本地 wheel 复用（仍从索引解析最新稳定版）
+if [[ -d "$CACHE_DIR" ]]; then
+  PIP_ARGS+=(--find-links="$CACHE_DIR")
+fi
+
+if ! "$CANDIDATE_VENV/bin/python" -m pip download "${PIP_ARGS[@]}" -d "$CANDIDATE_WHEELS" -r "$ANSIBLE_REQ"; then
+  if [[ -z "${CNPL_PIP_INDEX_URL:-}" ]]; then
+    PIP_SOURCE="https://mirrors.aliyun.com/pypi/simple/"
+    echo "WARN: 默认 PyPI 查询失败，改用镜像源 $PIP_SOURCE（保持 TLS 校验）..." >&2
+    "$CANDIDATE_VENV/bin/python" -m pip download --timeout 60 --retries 5 --only-binary=:all: \
+      -i "$PIP_SOURCE" --find-links="$CACHE_DIR" -d "$CANDIDATE_WHEELS" -r "$ANSIBLE_REQ"
+  else
+    echo "ERROR: 从指定软件源 $PIP_SOURCE 下载失败。" >&2
+    exit 1
+  fi
+fi
+
+# 同步已验证下载的 wheel 到缓存以加速后续下载
+cp -f "$CANDIDATE_WHEELS"/*.whl "$CACHE_DIR/" 2>/dev/null || true
+
+"$CANDIDATE_VENV/bin/python" -m pip install --no-index --find-links="$CANDIDATE_WHEELS" -r "$ANSIBLE_REQ"
+CANDIDATE_CORE="$("$CANDIDATE_VENV/bin/python" -c 'import importlib.metadata; print(importlib.metadata.version("ansible-core"))')"
+"$CANDIDATE_VENV/bin/python" -m pip freeze > "$STAGING_DIR/freeze.txt"
+echo "候选 ansible-core=$CANDIDATE_CORE（来源: $PIP_SOURCE）"
+
+echo "[3/5] 按 requires_ansible 与模块加载筛选兼容的最新稳定版 ansible.posix..."
+COL_JSON="$("$CANDIDATE_VENV/bin/python" "$HELPER" resolve-collection \
+  --ansible-core-version "$CANDIDATE_CORE" \
+  --galaxy-url "$GALAXY_URL" \
+  --cache-dir "$CACHE_DIR" \
+  --staging-collections "$CANDIDATE_COLS" \
+  --venv "$CANDIDATE_VENV")"
+echo "候选集合结果: $COL_JSON"
+COL_TARBALL="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["tarball"])' "$COL_JSON")"
+CANDIDATE_POSIX="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["version"])' "$COL_JSON")"
+
+echo "[4/5] 校验候选控制端完整性（pip check、模块加载、台账与 4 个 Playbook 语法）..."
+"$CANDIDATE_VENV/bin/python" "$HELPER" verify-env \
+  --venv "$CANDIDATE_VENV" \
+  --collections "$CANDIDATE_COLS" \
+  --ansible-dir "$SCRIPT_DIR"
+
+echo "[5/5] 候选校验通过，安全切换至正式路径（含失败自动回退）..."
+TS="$(date +%Y%m%d%H%M%S)-$$"
+VENV_BAK=""
+COLS_BAK=""
+if [[ -e "$VENV_DIR" ]]; then
+  VENV_BAK="${VENV_DIR}.bak.${TS}"
+  mv -- "$VENV_DIR" "$VENV_BAK"
+fi
+if [[ -e "$COLLECTIONS_DIR" ]]; then
+  COLS_BAK="${COLLECTIONS_DIR}.bak.${TS}"
+  mv -- "$COLLECTIONS_DIR" "$COLS_BAK"
+fi
+
+rollback_live() {
+  echo "ERROR: 正式路径切换或复验失败，正在回退原控制端..." >&2
+  rm -rf "$VENV_DIR" "$COLLECTIONS_DIR"
+  if [[ -n "$VENV_BAK" && -e "$VENV_BAK" ]]; then
+    mv -- "$VENV_BAK" "$VENV_DIR"
+  fi
+  if [[ -n "$COLS_BAK" && -e "$COLS_BAK" ]]; then
+    mv -- "$COLS_BAK" "$COLLECTIONS_DIR"
+  fi
+}
+
+if ! {
+  # 在目标绝对路径重建原生 venv 并从已验证的候选 wheelhouse 离线精准复原，保证所有 bin/* shebang 指向 $VENV_DIR
+  python3 -m venv "$VENV_DIR" &&
+  { "$VENV_DIR/bin/python" -m pip --version >/dev/null 2>&1 || "$VENV_DIR/bin/python" -m ensurepip --upgrade; } &&
+  "$VENV_DIR/bin/python" -m pip install --no-index --find-links="$CANDIDATE_WHEELS" --no-deps -r "$STAGING_DIR/freeze.txt" &&
+  mkdir -p "$COLLECTIONS_DIR" &&
+  "$VENV_DIR/bin/ansible-galaxy" collection install "$COL_TARBALL" -p "$COLLECTIONS_DIR" --offline --force &&
+  "$VENV_DIR/bin/python" "$HELPER" verify-env \
+    --venv "$VENV_DIR" \
+    --collections "$COLLECTIONS_DIR" \
+    --ansible-dir "$SCRIPT_DIR"
+}; then
+  rollback_live
+  exit 1
+fi
+
+# 切换与复验全部成功，清理旧备份
+if [[ -n "$VENV_BAK" ]]; then rm -rf "$VENV_BAK"; fi
+if [[ -n "$COLS_BAK" ]]; then rm -rf "$COLS_BAK"; fi
+
+echo "=== 控制端就绪摘要 ==="
+echo "mode=$MODE"
+echo "pypi_source=$PIP_SOURCE"
+echo "galaxy_source=$(sanitize_url "$GALAXY_URL")"
+echo "ansible-core: $PRE_CORE -> $CANDIDATE_CORE"
+echo "ansible.posix: $PRE_POSIX -> $CANDIDATE_POSIX"
+if [[ -n "$PRE_FREEZE" ]]; then
+  echo "--- 依赖变化 diff (old -> new) ---"
+  diff -u <(printf '%s\n' "$PRE_FREEZE") <("$VENV_DIR/bin/python" -m pip freeze) || true
+fi
+"$VENV_DIR/bin/ansible" --version
+"$VENV_DIR/bin/ansible-galaxy" collection list
+"$VENV_DIR/bin/python" -m pip freeze

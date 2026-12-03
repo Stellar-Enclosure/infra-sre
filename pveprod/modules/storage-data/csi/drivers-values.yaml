@@ -1,0 +1,52 @@
+clientProfiles:
+  - name: prodpve92-ceph
+    cephConnection:
+      name: prodpve92-ceph
+    cephFs:
+      subVolumeGroup: csi
+      kernelMountOptions:
+        ms_mode: secure
+
+drivers:
+  nfs:
+    enabled: false
+  nvmeof:
+    enabled: false
+  rbd:
+    enabled: true
+    snapshotPolicy: volumeSnapshot
+    imageSet: {name: cnpl-0705-images}
+    log: {rotation: {enabled: false}}
+    nodePlugin:
+      tolerations: &storageTolerations
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+        - {key: node-role.kubernetes.io/storage, operator: Exists, effect: NoSchedule}
+      resources:
+        plugin:
+          requests: {memory: 128Mi}
+        registrar:
+          requests: {memory: 32Mi}
+    controllerPlugin: &controller
+      hostNetwork: true
+      replicas: 2
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - {key: node-role.kubernetes.io/infra, operator: Exists}
+  cephfs:
+    enabled: true
+    attachRequired: false
+    cephFsClientType: kernel
+    snapshotPolicy: volumeSnapshot
+    imageSet: {name: cnpl-0705-images}
+    log: {rotation: {enabled: false}}
+    nodePlugin:
+      tolerations: *storageTolerations
+      resources:
+        plugin:
+          requests: {memory: 160Mi}
+        registrar:
+          requests: {memory: 32Mi}
+    controllerPlugin: *controller

@@ -1,0 +1,21 @@
+---
+- name: Install the POSIX ACL helper from registered Nexus repositories
+  ansible.builtin.dnf:
+    name: acl
+    state: present
+    install_weak_deps: false
+
+- name: Grant Alloy only traversal to registered GitLab log directories
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      for path in /var/log/gitlab {% for path in alloy_host_file_map.gitlab.values() %} {{ path | dirname | quote }}{% endfor %}; do
+        [[ -d $path && ! -L $path ]]
+        if ! getfacl -cp "$path" | grep -q '^user:alloy:--x'; then
+          setfacl -m u:alloy:--x "$path"
+          printf 'changed %s\n' "$path"
+        fi
+      done
+    executable: /bin/bash
+  register: alloy_host_gitlab_acl
+  changed_when: "'changed ' in alloy_host_gitlab_acl.stdout"

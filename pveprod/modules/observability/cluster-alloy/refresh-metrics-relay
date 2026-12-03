@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "$0")"
+export KUBECONFIG="$HOME/.kube/pveprod-07-04.conf"
+
+[[ $(hostname -s) == admin && $(id -un) == ops ]]
+[[ $(kubectl get ns kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]]
+[[ $# -gt 0 ]]
+ssh_options=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 -i "$HOME/.ssh/cnpl_pve9_deploy")
+node_payload=$(cat <<'REMOTE'
+set -euo pipefail
+umask 077
+[[ $(hostname -s) == "$1" && $EUID == 0 && $(getenforce) == Enforcing ]]
+service=cnpl-stage12-metrics.service
+program=/usr/local/libexec/cnpl-stage12-metrics/metrics-relay.py
+[[ -f $program && ! -L $program ]]
+systemctl is-active --quiet firewalld
+systemctl is-active --quiet "$service"
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+cat >"$scratch/candidate.py"
+python3 -B -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$scratch/candidate.py"
+if ! cmp -s "$scratch/candidate.py" "$program"; then
+    cp -p -- "$program" "$scratch/original.py"
+    install -m 0644 "$scratch/candidate.py" "$program"
+    restorecon "$program"
+    if ! systemctl restart "$service" || ! systemctl is-active --quiet "$service"; then
+        install -m 0644 "$scratch/original.py" "$program"
+        restorecon "$program"
+        systemctl restart "$service"
+        exit 1
+    fi
+fi
+printf '%s stage12 metrics relay active\n' "$1"
+REMOTE
+)
+for node in "$@"; do
+    ip=$(python3 -B -c 'import render, sys; print(render.ALL_NODES[sys.argv[1]])' "$node")
+    command=$(python3 -B -c 'import shlex,sys; print(shlex.join(["sudo","-n","bash","-c",sys.argv[1],"stage12-relay",sys.argv[2]]))' "$node_payload" "$node")
+    ssh "${ssh_options[@]}" "ops@$ip" "$command" <metrics-relay.py
+done

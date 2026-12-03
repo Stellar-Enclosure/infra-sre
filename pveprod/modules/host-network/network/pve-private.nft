@@ -1,0 +1,52 @@
+destroy table inet cnpl_pve_filter
+destroy table ip cnpl_pve_nat
+
+table inet cnpl_pve_filter {
+    chain input {
+        type filter hook input priority -10; policy accept;
+
+        udp dport 1701 meta ipsec exists accept
+        udp dport 1701 counter drop
+
+        iifname "ppp*" ip saddr 10.77.21.0/24 ip daddr 10.77.21.1 tcp dport { 22, 8006 } accept
+        iifname "ppp*" ip saddr 10.77.21.0/24 ip daddr { 10.77.21.1, 172.22.92.1 } icmp type echo-request accept
+        # cnpl-07-04 input
+        iifname "ppp*" ip saddr 10.77.21.0/24 ip daddr 172.22.92.1 tcp dport 443 ct state { new, established } counter accept comment "cnpl-07-04-https"
+        iifname "ppp*" drop
+
+        # Keep Mihomo proxy, redirect, DNS, and controller ports isolated from vmbr0/ppp*.
+        iifname != { "lo", "vmbr1" } tcp dport { 1053, 7890, 7892, 9090 } drop
+        iifname != { "lo", "vmbr1" } udp dport { 1053, 7890, 7892 } drop
+    }
+
+    chain forward {
+        type filter hook forward priority -10; policy accept;
+
+        iifname "ppp*" oifname "vmbr1" ip saddr 10.77.21.0/24 ip daddr 172.22.92.15 tcp dport 22 ct state { new, established } accept
+        iifname "ppp*" oifname "vmbr1" ip saddr 10.77.21.0/24 ip daddr 172.22.92.0/24 icmp type echo-request accept
+        # cnpl-07-04 forward
+        iifname "ppp*" oifname "vmbr1" ip saddr 10.77.21.0/24 ip daddr 172.22.92.11 meta l4proto { tcp, udp } th dport 53 ct state { new, established } counter accept comment "cnpl-07-04-dns"
+        iifname "ppp*" oifname "vmbr1" ip saddr 10.77.21.0/24 ip daddr { 172.22.92.107, 172.22.92.201 } tcp dport 443 ct state { new, established } counter accept comment "cnpl-08-internal-https"
+        iifname "vmbr1" oifname "ppp*" ip saddr 172.22.92.0/24 ip daddr 10.77.21.0/24 ct state { established, related } accept
+        iifname "ppp*" drop
+        oifname "ppp*" drop
+
+        iifname "vmbr1" oifname "vmbr0" ip saddr 172.22.92.0/24 accept
+        iifname "vmbr0" oifname "vmbr1" ip daddr 172.22.92.0/24 ct state { established, related } accept
+        iifname "vmbr1" drop
+        oifname "vmbr1" drop
+    }
+}
+
+table ip cnpl_pve_nat {
+    chain prerouting {
+        type nat hook prerouting priority dstnat; policy accept;
+        # Keep VPN clients with the 07-04 static panel addresses on the Gateway path.
+        iifname "ppp*" ip saddr 10.77.21.0/24 ip daddr { 172.22.92.104, 172.22.92.105 } tcp dport 443 counter dnat to 172.22.92.201 comment "cnpl-09-static-panel-compat"
+    }
+
+    chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+        oifname "vmbr0" ip saddr 172.22.92.0/24 counter masquerade
+    }
+}

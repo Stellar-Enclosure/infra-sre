@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+export KUBECONFIG="$HOME/.kube/pveprod-07-04.conf"
+
+[[ $(hostname -s) == admin && $(id -un) == ops ]]
+[[ $(kubectl --request-timeout=15s get ns kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]]
+mode=${1:?Usage: refresh-control-peer-pins --check|--apply cp01|cp02|cp03 [...]}
+shift
+[[ $mode == --check || $mode == --apply ]]
+[[ $# -gt 0 ]]
+if [[ $mode == --apply && $# -ne 1 ]]; then
+    printf 'Refresh one control-plane node at a time and verify its scrapes first.\n' >&2
+    exit 2
+fi
+
+for node in "$@"; do
+    case $node in
+        cp01) ip=172.22.92.101 ;;
+        cp02) ip=172.22.92.102 ;;
+        cp03) ip=172.22.92.103 ;;
+        *) exit 2 ;;
+    esac
+    ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
+        -i "$HOME/.ssh/cnpl_pve9_deploy" "ops@$ip" sudo -n bash -s -- "$node" "$mode" <<'REMOTE'
+set -euo pipefail
+umask 077
+node=$1
+mode=$2
+[[ $(hostname -s) == "$node" && $EUID == 0 && $(getenforce) == Enforcing ]]
+service=cnpl-stage12-metrics.service
+private=/etc/cnpl-stage12-metrics
+[[ -d $private && ! -L $private ]]
+systemctl is-active --quiet "$service"
+exec 9>/run/lock/cnpl-stage12-metrics-pins.lock
+flock -n 9
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+
+listener_pid() {
+    local port=$1 listener pid
+    listener=$(ss -H -ltnp "( sport = :$port )") || return 1
+    [[ -n $listener && $listener != *$'\n'* ]] || return 1
+    [[ $(awk '{print $4}' <<<"$listener") == "127.0.0.1:$port" ]] || return 1
+    pid=$(sed -nE 's/.*pid=([0-9]+),fd=[0-9]+\)\)$/\1/p' <<<"$listener")
+    [[ $pid =~ ^[0-9]+$ ]] || return 1
+    printf '%s\n' "$pid"
+}
+
+check_tls() {
+    timeout 8 openssl s_client -connect "127.0.0.1:$1" -brief -verify_return_error \
+        -partial_chain -CAfile "$2" -verify_ip 127.0.0.1 </dev/null >/dev/null 2>&1
+}
+
+changed=()
+for port in 10257 10259; do
+    case $port in
+        10257) component=kube-controller-manager ;;
+        10259) component=kube-scheduler ;;
+    esac
+    pin=$private/peer-$port.crt
+    candidate=$scratch/peer-$port.crt
+    [[ -f $pin && ! -L $pin ]]
+    container_id=$(crictl ps --name "^$component$" -q)
+    [[ $container_id =~ ^[0-9a-f]{64}$ ]]
+    pid=$(crictl inspect "$container_id" | jq -er --arg name "$component" --arg pod "$component-$node" '
+      select(.status.state == "CONTAINER_RUNNING" and .status.metadata.name == $name
+        and .status.labels["io.kubernetes.container.name"] == $name
+        and .status.labels["io.kubernetes.pod.name"] == $pod
+        and .status.labels["io.kubernetes.pod.namespace"] == "kube-system")
+      | .info.pid | select(type == "number" and . > 1)')
+    [[ $(listener_pid "$port") == "$pid" ]]
+    [[ $(readlink "/proc/$pid/exe") == "/usr/local/bin/$component" ]]
+    [[ $(awk '/^Uid:/ {print $3}' "/proc/$pid/status") == 0 ]]
+    timeout 8 openssl s_client -connect "127.0.0.1:$port" -showcerts </dev/null 2>/dev/null |
+        openssl x509 -out "$candidate"
+    openssl verify -partial_chain -purpose sslserver -verify_ip 127.0.0.1 \
+        -CAfile "$candidate" "$candidate" >/dev/null
+    check_tls "$port" "$candidate"
+    [[ $(listener_pid "$port") == "$pid" ]]
+    if ! cmp -s "$candidate" "$pin"; then
+        changed+=("$port")
+    fi
+done
+
+printf '%s verified listeners, pins to refresh: %s\n' "$node" "${changed[*]:-none}"
+if [[ $mode == --check || ${#changed[@]} -eq 0 ]]; then
+    exit 0
+fi
+
+install -d -m 0700 /var/backups/cnpl-stage12-metrics
+rollback=$(mktemp -d /var/backups/cnpl-stage12-metrics/peer-pins-XXXXXXXX)
+for port in "${changed[@]}"; do
+    cp -p "$private/peer-$port.crt" "$rollback/"
+done
+printf '%s rollback directory: %s\n' "$node" "$rollback"
+restore() {
+    local rc=$? failed=0
+    trap - ERR
+    set +e
+    for port in "${changed[@]}"; do
+        install -m 0600 "$rollback/peer-$port.crt" "$private/peer-$port.crt" &&
+            restorecon "$private/peer-$port.crt" || failed=1
+    done
+    systemctl restart "$service" || failed=1
+    if [[ $failed == 0 ]]; then
+        printf '%s refresh failed; restored previous pins\n' "$node" >&2
+    else
+        printf '%s refresh failed; verify restoration from %s\n' "$node" "$rollback" >&2
+    fi
+    exit "$rc"
+}
+trap 'restore' ERR
+for port in "${changed[@]}"; do
+    install -m 0600 "$scratch/peer-$port.crt" "$private/peer-$port.crt"
+    restorecon "$private/peer-$port.crt"
+done
+systemctl restart "$service"
+systemctl is-active --quiet "$service"
+for port in 10257 10259; do
+    check_tls "$port" "$private/peer-$port.crt"
+done
+trap - ERR
+printf '%s strict relay upstream TLS verified after refresh\n' "$node"
+REMOTE
+done

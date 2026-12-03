@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+: "${CNPL_NEXUS_PASSWORD:?Inject the Nexus read-only password}"
+: "${CNPL_CA_FILE:?Provide the Stage 06 public root CA}"
+export CNPL_NEXUS_USERNAME="${CNPL_NEXUS_USERNAME:-cnpl-reader}"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+keytool -importcert -noprompt -alias cnpl-root -file "$CNPL_CA_FILE" \
+  -keystore "$work/cnpl.p12" -storetype PKCS12 -storepass changeit >/dev/null
+export MAVEN_OPTS="-Djavax.net.ssl.trustStore=$work/cnpl.p12 -Djavax.net.ssl.trustStorePassword=changeit"
+if command -v python3 >/dev/null && [[ -f pveprod/ci/dependencies.sh ]]; then
+  export CNPL_DEPENDENCIES_DIRECTORY="$work/dependencies"
+  source pveprod/ci/dependencies.sh
+  mvn -B --no-transfer-progress -Dmaven.repo.local="$work/repository" verify
+else
+  # The locked Maven image does not require Python. Maven expands the injected variables in memory.
+  mvn -B --no-transfer-progress --settings ci/nexus-maven.xml -Dmaven.repo.local="$work/repository" verify
+fi

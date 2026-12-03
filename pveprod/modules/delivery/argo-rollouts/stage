@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+lock="$here/materials.lock.json"
+export PATH="$HOME/.local/bin:$PATH"
+export KUBECONFIG="$HOME/.kube/pveprod-07-04.conf"
+ca="$HOME/.cnpl-pki/root/ca.crt"
+robots="$HOME/.cnpl-secrets/stage11-harbor-robots.json"
+registry=harbor.k8s.internal.egon.top
+identity=system:serviceaccount:argo-rollouts:argo-rollouts
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+kube() { kubectl --request-timeout=20s "$@"; }
+apply() { kube apply --server-side --field-manager cnpl-stage11-argo-rollouts -f "$1"; }
+
+check_target() {
+    [[ $(hostname -s) == admin && $(id -un) == ops ]] || die 'Run as ops on admin.'
+    [[ $(kube get namespace kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]] ||
+        die 'Unexpected kube-system UID.'
+    [[ $(kube get namespace baseline-prod -o jsonpath='{.metadata.labels.workload\.egon\.top/environment}') == prod ]] ||
+        die 'Expected the registered baseline-prod namespace.'
+}
+
+install() {
+    local chart controller plugin chart_archive expected_sha
+    chart=$(jq -er .chart "$lock")
+    controller=$(jq -er .controller "$lock")
+    plugin=$(jq -er .plugin "$lock")
+
+    [[ $chart =~ ^oci://harbor\.k8s\.internal\.egon\.top/stage11-platform/charts/argo-rollouts@sha256:[0-9a-f]{64}$ &&
+       $controller =~ ^harbor\.k8s\.internal\.egon\.top/stage11-platform/argo-rollouts:[^@]+@sha256:[0-9a-f]{64}$ &&
+       $plugin =~ ^harbor\.k8s\.internal\.egon\.top/stage11-platform/rollouts-gatewayapi@sha256:[0-9a-f]{64}$ ]] ||
+        die 'Expected digest-pinned Rollouts artifacts from Harbor.'
+
+    export HELM_REGISTRY_CONFIG="$scratch/registry.json"
+    jq -er '.["platform-argocd"].secret' "$robots" | helm registry login "$registry" \
+        --username "$(jq -er '.["platform-argocd"].name' "$robots")" --password-stdin --ca-file "$ca"
+    helm pull "$chart" --destination "$scratch" --ca-file "$ca"
+    chart_archive=$(find "$scratch" -maxdepth 1 -name '*.tgz' -type f)
+    [[ -f $chart_archive ]] || die 'Expected one OCI chart archive.'
+    expected_sha=$(jq -er .packageSha256 "$lock")
+    printf '%s  %s\n' "$expected_sha" "$chart_archive" | sha256sum -c -
+
+    jq -n --arg image "$controller" --arg plugin "$plugin" '
+      {controller:{image:{
+         registry:($image|split("/")[0]),
+         repository:($image|sub("^[^/]+/";"")|split(":")[0]),
+         tag:($image|sub("^[^:]+:";""))
+       },initContainers:[{
+         name:"install-gatewayapi-plugin",image:$plugin,
+         command:["/bin/sh","-ec"],
+         args:["binary=/opt/traffic-plugins/rollouts-plugin-trafficrouter-gatewayapi; cp /bin/rollouts-plugin-trafficrouter-gatewayapi \"$binary\"; chmod 0500 \"$binary\"; sha256sum \"$binary\""],
+         securityContext:{allowPrivilegeEscalation:false,readOnlyRootFilesystem:true,capabilities:{drop:["ALL"]}},
+         resources:{requests:{cpu:"25m",memory:"24Mi", "ephemeral-storage":"64Mi"},
+                    limits:{cpu:"250m",memory:"64Mi", "ephemeral-storage":"96Mi"}},
+         volumeMounts:[{name:"traffic-plugin-source",mountPath:"/opt/traffic-plugins"}]
+       }]}}
+    ' > "$scratch/images.json"
+
+    helm lint "$chart_archive" -f "$here/values.yaml" -f "$scratch/images.json"
+    helm template argo-rollouts "$chart_archive" -n argo-rollouts \
+        -f "$here/values.yaml" -f "$scratch/images.json" > "$scratch/rendered.yaml"
+    awk '/^ +(- )?image: / {gsub(/"/, "", $NF); print $NF}' "$scratch/rendered.yaml" | sort -u > "$scratch/images"
+    printf '%s\n' "$controller" "$plugin" | sort -u | diff - "$scratch/images"
+    if grep -Eq '^kind: (ClusterRole|ClusterRoleBinding)$' "$scratch/rendered.yaml"; then
+        die 'Chart rendered a cluster-wide controller role.'
+    fi
+
+    jq -ce --arg host "$registry" '.["platform-argocd"] | {auths:{($host):{auth:((.name+":"+.secret)|@base64)}}}' \
+       "$robots" > "$scratch/docker.json"
+    local reference
+    for reference in "$controller" "$plugin"; do
+        local name="${reference%%@*}" digest="${reference##*@}"
+        skopeo inspect --raw --authfile "$scratch/docker.json" "docker://${name%%:*}@$digest" > "$scratch/manifest.json"
+        printf '%s  %s\n' "${digest#sha256:}" "$scratch/manifest.json" | sha256sum -c -
+    done
+
+    apply "$here/namespace.yaml"
+    apply "$here/permissions.yaml"
+    apply "$here/network.yaml"
+    kube -n argo-rollouts create secret generic harbor-stage11-rollouts --type=kubernetes.io/dockerconfigjson \
+        --from-file=".dockerconfigjson=$scratch/docker.json" --dry-run=client -o json | apply -
+    helm upgrade --install argo-rollouts "$chart_archive" --namespace argo-rollouts \
+        -f "$here/values.yaml" -f "$scratch/images.json" --wait --timeout 5m
+    verify
+}
+
+verify() {
+    local route verb pod logs plugin_digest
+    kubectl --namespace argo-rollouts rollout status deployment/argo-rollouts --timeout=2m
+    kube -n argo-rollouts get pods -l app.kubernetes.io/component=rollouts-controller -o json | jq -e '
+      [.items[]|select(.metadata.deletionTimestamp|not)] | length == 2 and
+      ([.[].spec.nodeName]|sort) == ["infra01","infra02"] and
+      all(.[]; any(.status.conditions[]; .type=="Ready" and .status=="True"))
+    ' >/dev/null
+    kube -n argo-rollouts get lease argo-rollouts-controller-lock -o json | jq -er '.spec.holderIdentity | select(length>0)'
+    plugin_digest=$(jq -er .pluginBinarySha256 "$lock")
+    for pod in $(kube -n argo-rollouts get pods -l app.kubernetes.io/component=rollouts-controller -o name); do
+        logs=$(kube -n argo-rollouts logs "$pod" -c install-gatewayapi-plugin)
+        [[ $logs == "$plugin_digest  /opt/traffic-plugins/rollouts-plugin-trafficrouter-gatewayapi" ]] ||
+            die "Unexpected Gateway API plugin binary digest: $pod"
+        logs=$(kube -n argo-rollouts logs "$pod" -c argo-rollouts)
+        [[ $logs == *"Copied plugin from /opt/traffic-plugins/rollouts-plugin-trafficrouter-gatewayapi"* ]] ||
+            die "Controller did not load the local Gateway API plugin: $pod"
+    done
+    for route in baseline-java baseline-spa; do
+        for verb in get update; do
+            kube auth can-i "$verb" "httproutes.gateway.networking.k8s.io/$route" -n baseline-prod --as "$identity" --quiet
+        done
+    done
+    deny update httproutes.gateway.networking.k8s.io/unrelated -n baseline-prod
+    deny list httproutes.gateway.networking.k8s.io -n baseline-prod
+    deny get secrets -n baseline-prod
+    deny list rollouts.argoproj.io -n baseline-test
+    deny list rollouts.argoproj.io --all-namespaces
+    printf '%s  %s\n' "$(jq -er .cliSha256 "$lock")" "$(command -v kubectl-argo-rollouts)" | sha256sum -c -
+    kubectl argo rollouts version --short
+}
+
+deny() {
+    [[ $(kube auth can-i "$@" --as "$identity") == no ]] || die "Controller unexpectedly has permission: $*"
+}
+
+check_target
+state="$HOME/.local/state/cnpl/pveprod-11-argo-rollouts"
+mkdir -p -m 700 "$state"
+exec 9>"$state/operation.lock"
+flock -n 9 || die 'Another Argo Rollouts operation is running.'
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+case "${1:-}" in
+    install) install ;;
+    verify) verify ;;
+    *) die 'Usage: stage install | verify' ;;
+esac

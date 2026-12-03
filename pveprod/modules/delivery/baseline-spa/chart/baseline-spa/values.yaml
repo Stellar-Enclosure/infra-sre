@@ -1,0 +1,17 @@
+replicaCount: 2
+rollout:
+  enabled: false
+image:
+  repository: harbor.k8s.internal.egon.top/baseline-spa/spa
+  digest: ""
+imagePullSecret: baseline-pull
+apiBase: /api
+resources:
+  requests:
+    cpu: 25m
+    memory: 32Mi
+    ephemeral-storage: 32Mi
+  limits:
+    cpu: 200m
+    memory: 64Mi
+    ephemeral-storage: 64Mi

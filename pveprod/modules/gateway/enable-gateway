@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+crds=${1:?provide the verified v1.6.3 standard manifest}
+chart=${2:?provide the 07-04 cilium-1.20.5 chart}
+state=${3:?provide the private run evidence directory}
+parameters_crd=${4:?provide the Cilium v1.20.5 GatewayClass configuration CRD}
+kubeconfig="$HOME/.kube/pveprod-07-04.conf"
+helm="$HOME/.local/bin/helm"
+python="$HOME/.venvs/cnpl-ansible/bin/python"
+
+test "$(id -un)" = ops
+test "$(hostname -s)" = admin
+mkdir -p -m 700 "$state"
+kubectl --kubeconfig "$kubeconfig" get --raw=/readyz
+test "$(kubectl --kubeconfig "$kubeconfig" get ns kube-system -o jsonpath='{.metadata.uid}')" = d0273516-a649-4372-8292-01e7b69f9b79
+printf '%s  %s\n' 356c2b8e286a964dc20995435659ad1095386329974793af10bbfe3eff977fe5 "$crds" | sha256sum -c -
+printf '%s  %s\n' 0c7592eb75179ecf46dd3ec22145916f0164c4401214ea15afb5b230b1d11a21 "$chart" | sha256sum -c -
+printf '%s  %s\n' 9e4692cff856ed98e544efec405da53f27be88e81096cc2a4a0364819c32cf8f "$parameters_crd" | sha256sum -c -
+
+"$python" - "$crds" > "$state/gateway-crds.yaml" <<'PY'
+import sys
+import yaml
+
+required = {"backendtlspolicies", "gatewayclasses", "gateways", "grpcroutes", "httproutes", "referencegrants", "tlsroutes"}
+with open(sys.argv[1]) as source:
+    objects = [item for item in yaml.safe_load_all(source)
+               if item and item["kind"] == "CustomResourceDefinition" and item["spec"]["names"]["plural"] in required]
+assert {item["spec"]["names"]["plural"] for item in objects} == required
+print(yaml.safe_dump_all(objects))
+PY
+
+"$helm" --kubeconfig "$kubeconfig" -n kube-system get values cilium -o json > "$state/cilium-before.json"
+"$helm" --kubeconfig "$kubeconfig" -n kube-system history cilium -o json > "$state/cilium-history-before.json"
+"$helm" lint "$chart" --kube-version v1.35.10 -f "$state/cilium-before.json" -f "$here/gateway-values.yaml"
+"$helm" template cilium "$chart" --namespace kube-system --kube-version v1.35.10 --api-versions gateway.networking.k8s.io/v1 \
+  -f "$state/cilium-before.json" -f "$here/gateway-values.yaml" > "$state/cilium-render.yaml"
+"$python" - "$state/cilium-render.yaml" <<'PY'
+import sys
+import yaml
+
+with open(sys.argv[1]) as stream:
+    objects = [item for item in yaml.safe_load_all(stream) if item]
+specs = [item["spec"]["template"]["spec"] for item in objects if item["kind"] in {"DaemonSet", "Deployment", "Job"}]
+images = {cont["image"] for spec in specs for cont in spec.get("containers", []) + spec.get("initContainers", [])}
+assert images and all(image.startswith("harbor.k8s.internal.egon.top/") for image in images), images
+PY
+
+kubectl --kubeconfig "$kubeconfig" apply --server-side --dry-run=server --field-manager cnpl-0801 -f "$state/gateway-crds.yaml"
+kubectl --kubeconfig "$kubeconfig" apply --server-side --field-manager cnpl-0801 -f "$state/gateway-crds.yaml"
+kubectl --kubeconfig "$kubeconfig" apply --server-side --field-manager cnpl-0801 -f "$parameters_crd"
+kubectl --kubeconfig "$kubeconfig" wait --for=condition=Established --timeout=120s \
+  crd/gatewayclasses.gateway.networking.k8s.io crd/gateways.gateway.networking.k8s.io crd/httproutes.gateway.networking.k8s.io \
+  crd/ciliumgatewayclassconfigs.cilium.io
+"$helm" --kubeconfig "$kubeconfig" -n kube-system upgrade cilium "$chart" \
+  -f "$state/cilium-before.json" -f "$here/gateway-values.yaml" --rollback-on-failure --timeout=10m
+kubectl --kubeconfig "$kubeconfig" -n kube-system rollout restart deployment/cilium-operator
+kubectl --kubeconfig "$kubeconfig" -n kube-system rollout status deploy/cilium-operator --timeout=240s
+kubectl --kubeconfig "$kubeconfig" -n kube-system rollout restart daemonset/cilium
+kubectl --kubeconfig "$kubeconfig" -n kube-system rollout status daemonset/cilium --timeout=300s

@@ -1,0 +1,17 @@
+---
+gitlab_server_package: gitlab-ce-19.5.8-ce.0.el10
+gitlab_server_repo_baseurl: https://mirrors.nju.edu.cn/gitlab-ce/yum/el10/
+gitlab_server_repo_gpgcheck: false
+gitlab_server_fqdn: gitlab.svc.internal.egon.top
+gitlab_server_external_url: "https://{{ gitlab_server_fqdn }}"
+gitlab_server_pki_dir: "/home/ops/.cnpl-pki/issued/{{ gitlab_server_fqdn }}"
+gitlab_server_root_ca: "{{ playbook_dir }}/../files/pki/cnpl-lab-root-ca.crt"
+gitlab_server_puma_workers: 4
+gitlab_server_trusted_proxies:
+  - 172.22.92.1/32
+gitlab_server_root_password: ""
+gitlab_server_gpg_keys:
+  - file: gitlab-repo-metadata.asc
+    fingerprint: F6403F6544A38863DAA0B6E03F01618A51312F3F
+  - file: gitlab-package-CB947AD886C8E8FD.asc
+    fingerprint: 98BFDB87FCF10076416C1E0BAD997ACC82DD593D

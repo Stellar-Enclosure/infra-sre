@@ -1,0 +1,43 @@
+# 首批 PVE VM 规划。15 台 VM（911–915、1001–1010）均已完成建机、base 与重启复验；10 台 K8s 节点（1001–1010）已按宿主机余量将 vCPU 与内存翻倍（68 vCPU / 152 GiB），合计 15 台 VM 分配 88 vCPU / 186 GiB 内存（宿主机 125.51 GiB 存在主动超分约定）。
+owner: ProdPVE92
+status: verified
+guest_os: Rocky Linux 10
+network:
+  bridge: vmbr1
+  cidr: 172.22.92.0/24
+  gateway: 172.22.92.1
+  addressing: static
+  bootstrap_dns: 114.114.114.114
+  internal_dns: 172.22.92.11
+  nat_uplink: vmbr0
+  kubernetes_api_vip: 172.22.92.100
+  metallb_pool: 172.22.92.201-172.22.92.210
+  kubernetes_pods: 10.244.0.0/16
+  kubernetes_services: 192.168.20.0/24
+vpn:
+  type: L2TP/IPsec
+  endpoint: 125.94.244.47
+  peer: 10.77.21.1
+  client_pool: 10.77.21.2-10.77.21.20
+  routes: [10.77.21.1/32, 172.22.92.0/24]
+template:
+  vmid: 9000
+  hostname: rocky10-cloud-template
+  storage_id: local-lvm
+vms:
+  - {vmid: 911, hostname: dns, ip: 172.22.92.11, role: 内网 DNS 与 NTP, vcpu: 2, memory_gib: 2, disk_gib: 24, status: verified}
+  - {vmid: 912, hostname: harbor, ip: 172.22.92.12, role: Harbor OCI 镜像仓库, vcpu: 4, memory_gib: 4, disk_gib: 128, status: verified}
+  - {vmid: 913, hostname: gitlab, ip: 172.22.92.13, role: GitLab CE 与 CI 编排, vcpu: 8, memory_gib: 16, disk_gib: 48, status: verified}
+  - {vmid: 914, hostname: nexus, ip: 172.22.92.14, role: Nexus RPM 与依赖制品仓库, vcpu: 4, memory_gib: 8, disk_gib: 32, status: verified}
+  - {vmid: 915, hostname: admin, ip: 172.22.92.15, role: SSH 跳板及 Ansible Helm kubectl 管理端, vcpu: 2, memory_gib: 4, disk_gib: 32, status: verified}
+  - {vmid: 1001, hostname: cp01, ip: 172.22.92.101, role: Kubernetes 控制平面与 etcd, vcpu: 4, memory_gib: 8, disk_gib: 32, status: verified}
+  - {vmid: 1002, hostname: cp02, ip: 172.22.92.102, role: Kubernetes 控制平面与 etcd, vcpu: 4, memory_gib: 8, disk_gib: 32, status: verified}
+  - {vmid: 1003, hostname: cp03, ip: 172.22.92.103, role: Kubernetes 控制平面与 etcd, vcpu: 4, memory_gib: 8, disk_gib: 32, status: verified}
+  - {vmid: 1004, hostname: infra01, ip: 172.22.92.104, role: 网关与集群基础服务, vcpu: 8, memory_gib: 12, disk_gib: 32, status: verified}
+  - {vmid: 1005, hostname: infra02, ip: 172.22.92.105, role: 网关与集群基础服务, vcpu: 8, memory_gib: 12, disk_gib: 32, status: verified}
+  # 2026-12-01 为 pg-test 数据卷和 7 天 WAL 归档容量，三块 scsi1 从 180 GiB 逐台原位扩至 210 GiB。
+  - {vmid: 1006, hostname: storage01, ip: 172.22.92.106, role: Ceph 存储与 NFS-Ganesha, vcpu: 8, memory_gib: 24, disk_gib: 32, osd_disk_gib: 210, status: verified}
+  - {vmid: 1007, hostname: storage02, ip: 172.22.92.107, role: Ceph 存储与 RGW 对象服务, vcpu: 8, memory_gib: 24, disk_gib: 32, osd_disk_gib: 210, status: verified}
+  - {vmid: 1008, hostname: storage03, ip: 172.22.92.108, role: Ceph 存储与 Samba, vcpu: 8, memory_gib: 24, disk_gib: 32, osd_disk_gib: 210, status: verified}
+  - {vmid: 1009, hostname: worker01, ip: 172.22.92.109, role: Kubernetes 业务工作节点, vcpu: 8, memory_gib: 16, disk_gib: 32, status: verified}
+  - {vmid: 1010, hostname: worker02, ip: 172.22.92.110, role: Kubernetes 业务工作节点, vcpu: 8, memory_gib: 16, disk_gib: 32, status: verified}

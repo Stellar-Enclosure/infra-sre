@@ -1,0 +1,32 @@
+[Unit]
+Description=Stage 13 verified encrypted platform disaster recovery backup
+Wants=network-online.target
+After=network-online.target
+ConditionHost=admin
+
+[Service]
+Type=oneshot
+User=ops
+Group=ops
+WorkingDirectory=/usr/local/libexec/cnpl-stage13-dr-backup
+Environment=HOME=/home/ops
+ExecStart=/usr/bin/python3 -B /usr/local/libexec/cnpl-stage13-dr-backup/backup.py backup
+ExecStopPost=+/usr/bin/python3 -B /usr/local/libexec/cnpl-stage13-dr-backup/publish-metrics.py
+TimeoutStartSec=1800
+UMask=0077
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/ops/.local/state/cnpl/pveprod-13-dr-backup
+ReadWritePaths=/var/lib/cnpl-stage12-admin-textfile
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+LockPersonality=yes
+Nice=8
+CPUWeight=25

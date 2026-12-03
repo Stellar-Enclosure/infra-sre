@@ -1,0 +1,108 @@
+---
+# 从 admin VM 的 ops 账号执行。默认前检；显式 apply 进入集群自举。
+- name: 锁定 07-04 清单与执行范围
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: 校验整组目标
+      ansible.builtin.include_role:
+        name: k8s_cluster
+        tasks_from: inventory
+      run_once: true
+
+- name: 核验实际 admin VM、物料及管理凭据
+  hosts: admin
+  gather_facts: true
+  any_errors_fatal: true
+  tasks:
+    - name: 执行管理端前检
+      ansible.builtin.include_role:
+        name: k8s_cluster
+        tasks_from: admin-preflight
+
+- name: 核验 cp01 已登记集群或全新自举身份
+  hosts: cp01
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: 建立整批前检的集群基准
+      ansible.builtin.include_role:
+        name: k8s_cluster
+        tasks_from: cluster-preflight
+
+- name: 核验十节点与现有 Ceph
+  hosts: k8s_nodes
+  gather_facts: true
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: 执行每个节点的登记、基线和重跑状态检查
+      ansible.builtin.include_role:
+        name: k8s_cluster
+        tasks_from: node-preflight
+
+- name: 准备十节点引导配置与物料
+  hosts: k8s_nodes
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: 准备 07-04 专属节点配置
+      ansible.builtin.include_role:
+        name: k8s_cluster
+        tasks_from: prepare
+      when: pveprod_0704_bootstrap_apply | default(false) | bool and not ansible_check_mode
+
+- name: 自举首控制平面和 API VIP
+  hosts: cp01
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: 初始化首控制平面并切换 kube-vip 稳态凭据
+      ansible.builtin.include_role:
+        name: k8s_cluster
+        tasks_from: init
+      when: pveprod_0704_bootstrap_apply | default(false) | bool and not ansible_check_mode
+
+- name: 依次加入其余两个控制平面
+  hosts: control_plane:!cp01
+  order: sorted
+  serial: 1
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: 加入控制平面并验收本机 API、etcd 和 kube-vip
+      ansible.builtin.include_role:
+        name: k8s_cluster
+        tasks_from: join
+      when: pveprod_0704_bootstrap_apply | default(false) | bool and not ansible_check_mode
+
+- name: 依次加入七个工作节点
+  hosts: k8s_nodes:!control_plane
+  order: sorted
+  serial: 1
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: 加入节点并登记调度角色
+      ansible.builtin.include_role:
+        name: k8s_cluster
+        tasks_from: join
+      when: pveprod_0704_bootstrap_apply | default(false) | bool and not ansible_check_mode
+
+- name: 核对集群基准并交接 admin kubeconfig
+  hosts: cp01
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: 确认十节点注册、三成员 etcd 和 API VIP
+      ansible.builtin.include_role:
+        name: k8s_cluster
+        tasks_from: handoff
+      when: pveprod_0704_bootstrap_apply | default(false) | bool and not ansible_check_mode

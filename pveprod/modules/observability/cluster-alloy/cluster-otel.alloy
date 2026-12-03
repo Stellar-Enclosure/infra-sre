@@ -1,0 +1,44 @@
+otelcol.receiver.otlp "demo" {
+  grpc {
+    endpoint = "0.0.0.0:4317"
+  }
+  http {
+    endpoint = "0.0.0.0:4318"
+  }
+  output {
+    traces = [otelcol.processor.memory_limiter.traces.input]
+  }
+}
+
+otelcol.processor.memory_limiter "traces" {
+  check_interval = "1s"
+  limit          = "224MiB"
+  spike_limit    = "12MiB"
+  output {
+    traces = [otelcol.processor.batch.traces.input]
+  }
+}
+
+otelcol.processor.batch "traces" {
+  timeout         = "2s"
+  send_batch_size = 256
+  output {
+    traces = [otelcol.exporter.otlphttp.tempo.input]
+  }
+}
+
+otelcol.exporter.otlphttp "tempo" {
+  client {
+    endpoint = "http://tempo.observability.svc.cluster.local:4318"
+  }
+
+  retry_on_failure {
+    enabled          = true
+    max_elapsed_time = "3m"
+  }
+  sending_queue {
+    enabled       = true
+    num_consumers = 2
+    queue_size    = 64
+  }
+}

@@ -1,0 +1,187 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: velero
+  labels:
+    app.kubernetes.io/part-of: pveprod-stage13
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.35
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: v1.35
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: v1.35
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: stage13-velero
+  namespace: velero
+spec:
+  hard:
+    pods: '4'
+    requests.cpu: '1'
+    requests.memory: 768Mi
+    requests.ephemeral-storage: 768Mi
+    limits.cpu: '4'
+    limits.memory: 2Gi
+    limits.ephemeral-storage: 3Gi
+    persistentvolumeclaims: '0'
+    services.loadbalancers: '0'
+    services.nodeports: '0'
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: velero
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: stage13-alloy-velero
+  namespace: observability
+spec:
+  endpointSelector:
+    matchLabels:
+      observability.egon.top/component: alloy-cluster
+  enableDefaultDeny: {egress: false}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: velero
+            recovery.cnpl.egon.top/component: velero
+      toPorts:
+        - ports: [{port: '8085', protocol: TCP}]
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: velero
+            recovery.cnpl.egon.top/component: retention
+      toPorts:
+        - ports: [{port: '8080', protocol: TCP}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cnpl-stage13-velero-reader
+rules:
+  - apiGroups: ['']
+    resources: [configmaps, services]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, daemonsets]
+    verbs: [get, list, watch]
+  - apiGroups: [argoproj.io]
+    resources: [applications, appprojects, rollouts]
+    verbs: [get, list, watch]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, watch]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [httproutes]
+    verbs: [get, list, watch]
+  - apiGroups: ['']
+    resources: [pods]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cnpl-stage13-velero-discovery
+rules:
+  - apiGroups: ['']
+    resources: [namespaces, nodes]
+    verbs: [get, list, watch]
+  - apiGroups: [apiextensions.k8s.io]
+    resources: [customresourcedefinitions]
+    verbs: [get, list, watch]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterrolebindings]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cnpl-stage13-velero-discovery
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cnpl-stage13-velero-discovery
+subjects:
+  - {kind: ServiceAccount, name: stage13-velero, namespace: velero}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: stage13-velero-server
+  namespace: velero
+rules:
+  - apiGroups: [velero.io]
+    resources:
+      - backups
+      - backups/status
+      - backups/finalizers
+      - backupstoragelocations
+      - backupstoragelocations/status
+      - backuprepositories
+      - backuprepositories/status
+      - deletebackuprequests
+      - deletebackuprequests/status
+      - downloadrequests
+      - downloadrequests/status
+      - restores
+      - restores/status
+      - restores/finalizers
+      - schedules
+      - schedules/status
+      - serverstatusrequests
+      - serverstatusrequests/status
+      - volumesnapshotlocations
+      - podvolumebackups
+      - podvolumerestores
+      - datauploads
+      - datadownloads
+    verbs: [create, delete, get, list, patch, update, watch]
+  - apiGroups: ['']
+    resources: [secrets]
+    verbs: [create, list, watch]
+  - apiGroups: ['']
+    resources: [secrets]
+    resourceNames: [stage13-velero-s3, stage13-velero-ca, velero-repo-credentials]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [daemonsets]
+    verbs: [get, list, watch]
+  - apiGroups: ['']
+    resources: [configmaps]
+    verbs: [get, list, watch]
+  - apiGroups: ['', events.k8s.io]
+    resources: [events]
+    verbs: [create, patch]
+  - apiGroups: [velero.io]
+    resources: [deletebackuprequests]
+    verbs: [deletecollection]
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [velero]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: stage13-velero-server
+  namespace: velero
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: stage13-velero-server
+subjects:
+  - {kind: ServiceAccount, name: stage13-velero, namespace: velero}

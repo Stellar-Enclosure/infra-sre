@@ -1,0 +1,21 @@
+---
+- name: 检查控制端是否存在内部公开根 CA 证书
+  ansible.builtin.stat:
+    path: "{{ trust_client_ca_src }}"
+  delegate_to: localhost
+  become: false
+  register: trust_client_ca_local
+  run_once: true
+
+- name: 分发内部公开根 CA 证书（不分发根私钥）
+  ansible.builtin.copy:
+    src: "{{ trust_client_ca_src }}"
+    dest: "{{ trust_client_ca_dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when: trust_client_ca_local.stat.exists
+  notify: 更新系统根证书信任库
+
+- name: 立即刷新系统根证书信任库
+  ansible.builtin.meta: flush_handlers

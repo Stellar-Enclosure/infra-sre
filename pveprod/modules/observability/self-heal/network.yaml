@@ -1,0 +1,47 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: stage12-self-heal
+  namespace: observability
+spec:
+  podSelector:
+    matchLabels:
+      observability.egon.top/component: self-heal
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              observability.egon.top/component: alertmanager
+      ports: [{port: 8443, protocol: TCP}]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              observability.egon.top/component: prometheus
+      ports: [{port: 9090, protocol: TCP}]
+    - to:
+        - podSelector:
+            matchLabels:
+              observability.egon.top/component: alertmanager
+      ports: [{port: 9093, protocol: TCP}]
+    - to:
+        - ipBlock: {cidr: 172.22.92.15/32}
+      ports: [{port: 9446, protocol: TCP}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: stage12-self-heal-prometheus-ingress
+  namespace: observability
+spec:
+  podSelector:
+    matchLabels:
+      observability.egon.top/component: prometheus
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              observability.egon.top/component: self-heal
+      ports: [{port: 9090, protocol: TCP}]

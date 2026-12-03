@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $EUID == 0 && $# == 0 ]]
+case $(hostname -s) in
+    infra01|infra02|worker01|worker02) ;;
+    *) exit 1 ;;
+esac
+
+exec 9>/run/lock/cnpl-stage12-cleanup.lock
+flock -n 9
+logger -t cnpl-stage12-cleanup -- 'start vacuum archived journal and expired stage12 build files'
+trap 'result=$?; logger -t cnpl-stage12-cleanup -- "exit=$result"' EXIT
+
+# journalctl vacuum applies to archived journal files.
+journalctl --vacuum-time=14d
+cache=/var/cache/cnpl-stage12/build
+if [[ -d $cache ]]; then
+    [[ $(realpath -e -- "$cache") == "$cache" && $(stat -c '%u:%a' "$cache") == 0:700 ]]
+    find -P "$cache" -xdev -mindepth 1 -type f -mtime +7 -delete
+fi

@@ -1,0 +1,63 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: network-probe
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: network-probe
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: network-probe
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 2
+      tolerations:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+        - {key: node-role.kubernetes.io/storage, operator: Exists, effect: NoSchedule}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: probe
+          image: harbor.k8s.internal.egon.top/bootstrap/busybox@sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4
+          command: ["/bin/sh", "-ec"]
+          args: ['printf "%s\n" "$NODE_NAME" > /tmp/index.html; exec httpd -f -p 8080 -h /tmp']
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /, port: http}
+            periodSeconds: 2
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - {name: probe, mountPath: /tmp}
+      volumes:
+        - name: probe
+          emptyDir:
+            sizeLimit: 1Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: network-probe
+spec:
+  selector:
+    app.kubernetes.io/name: network-probe
+  ports:
+    - {name: http, port: 8080, targetPort: http}

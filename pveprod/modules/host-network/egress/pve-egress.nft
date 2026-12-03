@@ -1,0 +1,38 @@
+destroy table ip cnpl_pve_egress
+
+table ip cnpl_pve_egress {
+    set bypass_v4 {
+        type ipv4_addr
+        flags interval
+        elements = {
+            0.0.0.0/8,
+            10.0.0.0/8,
+            100.64.0.0/10,
+            127.0.0.0/8,
+            169.254.0.0/16,
+            172.16.0.0/12,
+            192.168.0.0/16,
+            224.0.0.0/4,
+            240.0.0.0/4,
+            125.94.244.47/32
+        }
+    }
+
+    chain input {
+        type filter hook input priority -15; policy accept;
+
+        # Prevent vmbr0/ppp* from accessing proxy, redirect, DNS, or controller ports.
+        iifname != { "lo", "vmbr1" } tcp dport { 7890, 7892, 1053, 9090 } drop
+        iifname != { "lo", "vmbr1" } udp dport { 7890, 1053 } drop
+    }
+
+    chain prerouting {
+        type nat hook prerouting priority dstnat; policy accept;
+
+        iifname != "vmbr1" return
+        ip daddr @bypass_v4 return
+
+        meta l4proto { tcp, udp } th dport 53 redirect to :1053
+        meta l4proto tcp redirect to :7892
+    }
+}

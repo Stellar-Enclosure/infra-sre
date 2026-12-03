@@ -1,0 +1,818 @@
+{
+  "uid": "stage12-delivery",
+  "title": "交付平台 · GitLab 与 Argo",
+  "description": "PVE 生产平台观测。容量、告警与采集状态使用统一口径。时间显示采用浏览器时区。",
+  "tags": [
+    "pveprod",
+    "stage12",
+    "sre"
+  ],
+  "schemaVersion": 39,
+  "version": 2,
+  "editable": false,
+  "timezone": "browser",
+  "refresh": "30s",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "namespace",
+        "label": "Demo 环境",
+        "type": "custom",
+        "hide": 0,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "refresh": 2,
+        "sort": 1,
+        "query": "baseline-prod,baseline-test"
+      },
+      {
+        "name": "app",
+        "label": "Argo 应用",
+        "type": "query",
+        "hide": 0,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "refresh": 2,
+        "sort": 1,
+        "datasource": {
+          "type": "prometheus",
+          "uid": "stage12-prometheus"
+        },
+        "query": {
+          "query": "label_values(argocd_app_info{name=~\"baseline-.*\",dest_namespace=~\"baseline-(prod|test)\"}, name)",
+          "refId": "StandardVariableQuery"
+        },
+        "definition": "label_values(argocd_app_info{name=~\"baseline-.*\",dest_namespace=~\"baseline-(prod|test)\"}, name)"
+      },
+      {
+        "name": "runner_name",
+        "label": "Runner",
+        "type": "query",
+        "hide": 0,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "refresh": 2,
+        "sort": 1,
+        "datasource": {
+          "type": "prometheus",
+          "uid": "stage12-prometheus"
+        },
+        "query": {
+          "query": "label_values(gitlab_runner_jobs, runner_name)",
+          "refId": "StandardVariableQuery"
+        },
+        "definition": "label_values(gitlab_runner_jobs, runner_name)"
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "title": "平台总览 · 告警与恢复",
+      "type": "link",
+      "url": "https://grafana.k8s.internal.egon.top/d/stage12-overview",
+      "targetBlank": false,
+      "includeVars": false,
+      "keepTime": true
+    },
+    {
+      "title": "外围主机 · 容量与入口",
+      "type": "link",
+      "url": "https://grafana.k8s.internal.egon.top/d/stage12-hosts",
+      "targetBlank": false,
+      "includeVars": false,
+      "keepTime": true
+    },
+    {
+      "title": "Kubernetes · 节点与工作负载",
+      "type": "link",
+      "url": "https://grafana.k8s.internal.egon.top/d/stage12-cluster",
+      "targetBlank": false,
+      "includeVars": false,
+      "keepTime": true
+    },
+    {
+      "title": "Ceph · 容量与数据路径",
+      "type": "link",
+      "url": "https://grafana.k8s.internal.egon.top/d/stage12-ceph",
+      "targetBlank": false,
+      "includeVars": false,
+      "keepTime": true
+    },
+    {
+      "title": "PostgreSQL · Redis · RabbitMQ",
+      "type": "link",
+      "url": "https://grafana.k8s.internal.egon.top/d/stage12-data",
+      "targetBlank": false,
+      "includeVars": false,
+      "keepTime": true
+    },
+    {
+      "title": "Baseline Demo · RED 与 SLO",
+      "type": "link",
+      "url": "https://grafana.k8s.internal.egon.top/d/stage12-demo-red",
+      "targetBlank": false,
+      "includeVars": false,
+      "keepTime": true
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "交付状态",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "id": 2,
+      "title": "已同步 Demo 应用",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 0,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(argocd_app_info{name=~\"${app:regex}\",dest_namespace=~\"baseline-(prod|test)\",dest_namespace=~\"${namespace:regex}\",sync_status=\"Synced\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{instance}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "当前 Runner 执行数",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 8,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(gitlab_runner_jobs{runner_name=~\"${runner_name:regex}\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{instance}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Baseline 活跃严重告警",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 16,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "count(ALERTS{alertstate=\"firing\",component=\"delivery\",severity=\"critical\"}) or vector(0)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{instance}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Argo CD 应用状态",
+      "type": "table",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "dest_namespace 是实际业务目标，采集器 namespace 为 argocd。",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Value",
+            "desc": true
+          }
+        ],
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "argocd_app_info{name=~\"${app:regex}\",dest_namespace=~\"baseline-(prod|test)\",dest_namespace=~\"${namespace:regex}\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{namespace}} {{instance}}",
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "row",
+      "title": "发布与 CI 性能",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 13
+      }
+    },
+    {
+      "id": 7,
+      "title": "Rollout 阶段",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "Rollouts 采集器使用 exported_namespace 表示工作负载目标。",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 14
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rollout_info{exported_namespace=~\"${namespace:regex}\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{exported_namespace}} {{name}} {{phase}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Runner 当前执行数",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 14
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(runner_name)(gitlab_runner_jobs{runner_name=~\"${runner_name:regex}\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{runner_name}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Runner 作业时长 P95",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "当前窗口无完成作业时显示无样本。",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 22
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95,sum by(runner_name,le)(rate(gitlab_runner_job_duration_seconds_bucket{runner_name=~\"${runner_name:regex}\"}[$__rate_interval])))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{runner_name}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Runner 完成作业速率",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "stage12-prometheus"
+      },
+      "description": "",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 22
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "无样本",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisCenteredZero": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(runner_name)(rate(gitlab_runner_job_duration_seconds_count{runner_name=~\"${runner_name:regex}\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "stage12-prometheus"
+          },
+          "editorMode": "code",
+          "legendFormat": "{{runner_name}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "exemplar": false,
+          "interval": "30s"
+        }
+      ],
+      "links": [
+        {
+          "title": "告警分组",
+          "url": "https://alertmanager.k8s.internal.egon.top/#/alerts",
+          "targetBlank": true
+        }
+      ]
+    }
+  ]
+}

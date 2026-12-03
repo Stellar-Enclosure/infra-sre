@@ -1,0 +1,16 @@
+[Unit]
+Description=Read PVE local-lvm thin-pool percentages
+
+[Service]
+Type=oneshot
+Group=alloy
+ExecStart=/usr/local/libexec/cnpl-stage12-pve-thin-metrics.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ReadWritePaths=/var/lib/cnpl-stage12-pve-textfile -/run/lock/lvm
+CapabilityBoundingSet=CAP_SYS_ADMIN
+PrivateTmp=yes

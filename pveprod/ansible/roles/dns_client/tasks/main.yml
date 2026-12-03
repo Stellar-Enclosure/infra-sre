@@ -1,0 +1,90 @@
+---
+- name: 客户端 DNS 配置（DNS 服务器仅在显式允许时执行）
+  when: "('dns_servers' not in group_names) or (dns_client_allow_on_server | bool)"
+  block:
+    - name: 禁止 Cloud-Init 在后续重启时覆盖 NetworkManager 网络与 DNS 配置
+      ansible.builtin.copy:
+        dest: /etc/cloud/cloud.cfg.d/99-cnpl-disable-network-config.cfg
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by cnpl pveprod Ansible role: dns_client
+          network: {config: disabled}
+
+    - name: 获取默认路由网卡名称
+      ansible.builtin.shell: ip -4 route show default | awk 'NR==1 {print $5}'
+      register: dns_client_iface
+      changed_when: false
+      check_mode: false
+
+    - name: 获取默认网卡对应的 NetworkManager 连接名
+      ansible.builtin.command: "nmcli -g GENERAL.CONNECTION device show {{ dns_client_iface.stdout | trim }}"
+      register: dns_client_conn
+      changed_when: false
+      check_mode: false
+
+    - name: 读取当前 NetworkManager DNS 配置
+      ansible.builtin.command:
+        argv:
+          - nmcli
+          - -g
+          - ipv4.dns,ipv4.dns-search,ipv4.ignore-auto-dns,ipv6.ignore-auto-dns
+          - connection
+          - show
+          - "{{ dns_client_conn.stdout | trim }}"
+      register: dns_client_current
+      changed_when: false
+      check_mode: false
+
+    - name: 更新 NetworkManager DNS、搜索域与自动 DNS 忽略策略
+      ansible.builtin.command:
+        argv:
+          - nmcli
+          - connection
+          - modify
+          - "{{ dns_client_conn.stdout | trim }}"
+          - ipv4.dns
+          - "{{ dns_client_servers | join(' ') }}"
+          - ipv4.dns-search
+          - "{{ dns_client_search | join(' ') }}"
+          - ipv4.ignore-auto-dns
+          - "yes"
+          - ipv6.ignore-auto-dns
+          - "{{ 'yes' if (dns_client_ignore_ipv6_auto_dns | bool) else 'no' }}"
+      vars:
+        expected_lines:
+          - "{{ dns_client_servers | join(',') }}"
+          - "{{ dns_client_search | join(',') }}"
+          - "yes"
+          - "{{ 'yes' if (dns_client_ignore_ipv6_auto_dns | bool) else 'no' }}"
+      when: dns_client_current.stdout.split('\n') != expected_lines
+      register: dns_client_modified
+
+    - name: 重新激活网络连接使 DNS 与搜索域立即生效
+      ansible.builtin.command:
+        argv:
+          - nmcli
+          - connection
+          - up
+          - "{{ dns_client_conn.stdout | trim }}"
+      when: dns_client_modified is changed
+
+    - name: 读取当前 /etc/resolv.conf 中的 nameserver
+      ansible.builtin.shell: awk '/^nameserver/ {print $2}' /etc/resolv.conf
+      register: dns_client_resolv
+      changed_when: false
+      check_mode: false
+
+    - name: 断言 /etc/resolv.conf 与声明的 DNS 一致
+      ansible.builtin.assert:
+        that:
+          - dns_client_resolv.stdout_lines == dns_client_servers
+        fail_msg: "/etc/resolv.conf nameserver={{ dns_client_resolv.stdout_lines }} expected={{ dns_client_servers }}"
+        quiet: true
+
+    - name: 验证系统解析器可解析目标域名
+      ansible.builtin.command: "getent ahostsv4 {{ item }}"
+      loop: "{{ dns_client_verify_domains }}"
+      changed_when: false
+      check_mode: false

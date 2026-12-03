@@ -1,0 +1,9 @@
+---
+# ceph-cluster.yml: 步骤 07-03 cephadm 外部 Ceph 集群编排（MON/MGR/OSD、k8s-rbd 池、cnpl-cephfs 与受限 CephX 身份）。
+- name: 部署与编排 cephadm 外部 Ceph 集群
+  hosts: ceph_hosts
+  gather_facts: true
+  become: true
+  roles:
+    - role: ceph_cluster
+      tags: [ceph_cluster]

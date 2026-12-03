@@ -1,0 +1,112 @@
+[cp01 kubeadm certs check-expiration]
+[check-expiration] Reading configuration from the "kubeadm-config" ConfigMap in namespace "kube-system"...
+[check-expiration] Use 'kubeadm init phase upload-config kubeadm --config your-config-file' to re-upload it.
+
+CERTIFICATE                EXPIRES                  RESIDUAL TIME   CERTIFICATE AUTHORITY   EXTERNALLY MANAGED
+admin.conf                 Nov 25, 2027 11:57 UTC   363d            ca                      no
+apiserver                  Nov 25, 2027 11:57 UTC   363d            ca                      no
+apiserver-etcd-client      Nov 25, 2027 11:57 UTC   363d            etcd-ca                 no
+apiserver-kubelet-client   Nov 25, 2027 11:57 UTC   363d            ca                      no
+controller-manager.conf    Nov 25, 2027 11:57 UTC   363d            ca                      no
+etcd-healthcheck-client    Nov 25, 2027 11:57 UTC   363d            etcd-ca                 no
+etcd-peer                  Nov 25, 2027 11:57 UTC   363d            etcd-ca                 no
+etcd-server                Nov 25, 2027 11:57 UTC   363d            etcd-ca                 no
+front-proxy-client         Nov 25, 2027 11:57 UTC   363d            front-proxy-ca          no
+scheduler.conf             Nov 25, 2027 11:57 UTC   363d            ca                      no
+super-admin.conf           Nov 25, 2027 11:57 UTC   363d            ca                      no
+
+CERTIFICATE AUTHORITY   EXPIRES                  RESIDUAL TIME   EXTERNALLY MANAGED
+ca                      Nov 22, 2036 11:57 UTC   9y              no
+etcd-ca                 Nov 22, 2036 11:57 UTC   9y              no
+front-proxy-ca          Nov 22, 2036 11:57 UTC   9y              no
+[cp01 etcd health]
+[{"endpoint":"https://127.0.0.1:2379","health":true,"took":"8.278825ms"}]
+[cp01 etcd status]
+[{"Endpoint":"https://127.0.0.1:2379","Status":{"header":{"cluster_id":14570260197797598802,"member_id":7453973494756984394,"revision":764567,"raft_term":5},"version":"3.6.6","dbSize":69701632,"leader":7453973494756984394,"raftIndex":831465,"raftTerm":5,"raftAppliedIndex":831465,"dbSizeInUse":31309824,"storageVersion":"3.6.0","dbSizeQuota":2147483648,"downgradeInfo":{}}}]
+[cp02 kubeadm certs check-expiration]
+[check-expiration] Reading configuration from the "kubeadm-config" ConfigMap in namespace "kube-system"...
+[check-expiration] Use 'kubeadm init phase upload-config kubeadm --config your-config-file' to re-upload it.
+
+CERTIFICATE                  EXPIRES                  RESIDUAL TIME   CERTIFICATE AUTHORITY   EXTERNALLY MANAGED
+admin.conf                   Nov 25, 2027 11:58 UTC   363d            ca                      no
+apiserver                    Nov 25, 2027 11:58 UTC   363d            ca                      no
+apiserver-etcd-client        Nov 25, 2027 11:58 UTC   363d            etcd-ca                 no
+apiserver-kubelet-client     Nov 25, 2027 11:58 UTC   363d            ca                      no
+controller-manager.conf      Nov 25, 2027 11:58 UTC   363d            ca                      no
+etcd-healthcheck-client      Nov 25, 2027 11:58 UTC   363d            etcd-ca                 no
+etcd-peer                    Nov 25, 2027 11:58 UTC   363d            etcd-ca                 no
+etcd-server                  Nov 25, 2027 11:58 UTC   363d            etcd-ca                 no
+front-proxy-client           Nov 25, 2027 11:58 UTC   363d            front-proxy-ca          no
+scheduler.conf               Nov 25, 2027 11:58 UTC   363d            ca                      no
+!MISSING! super-admin.conf
+
+CERTIFICATE AUTHORITY   EXPIRES                  RESIDUAL TIME   EXTERNALLY MANAGED
+ca                      Nov 22, 2036 11:57 UTC   9y              no
+etcd-ca                 Nov 22, 2036 11:57 UTC   9y              no
+front-proxy-ca          Nov 22, 2036 11:57 UTC   9y              no
+[cp02 etcd health]
+[{"endpoint":"https://127.0.0.1:2379","health":true,"took":"10.419228ms"}]
+[cp02 etcd status]
+[{"Endpoint":"https://127.0.0.1:2379","Status":{"header":{"cluster_id":14570260197797598802,"member_id":4527452430156924806,"revision":764574,"raft_term":5},"version":"3.6.6","dbSize":70082560,"leader":7453973494756984394,"raftIndex":831473,"raftTerm":5,"raftAppliedIndex":831473,"dbSizeInUse":31358976,"storageVersion":"3.6.0","dbSizeQuota":2147483648,"downgradeInfo":{}}}]
+[cp03 kubeadm certs check-expiration]
+[check-expiration] Reading configuration from the "kubeadm-config" ConfigMap in namespace "kube-system"...
+[check-expiration] Use 'kubeadm init phase upload-config kubeadm --config your-config-file' to re-upload it.
+
+CERTIFICATE                  EXPIRES                  RESIDUAL TIME   CERTIFICATE AUTHORITY   EXTERNALLY MANAGED
+admin.conf                   Nov 25, 2027 11:58 UTC   363d            ca                      no
+apiserver                    Nov 25, 2027 11:58 UTC   363d            ca                      no
+apiserver-etcd-client        Nov 25, 2027 11:58 UTC   363d            etcd-ca                 no
+apiserver-kubelet-client     Nov 25, 2027 11:58 UTC   363d            ca                      no
+controller-manager.conf      Nov 25, 2027 11:58 UTC   363d            ca                      no
+etcd-healthcheck-client      Nov 25, 2027 11:58 UTC   363d            etcd-ca                 no
+etcd-peer                    Nov 25, 2027 11:58 UTC   363d            etcd-ca                 no
+etcd-server                  Nov 25, 2027 11:58 UTC   363d            etcd-ca                 no
+front-proxy-client           Nov 25, 2027 11:58 UTC   363d            front-proxy-ca          no
+scheduler.conf               Nov 25, 2027 11:58 UTC   363d            ca                      no
+!MISSING! super-admin.conf
+
+CERTIFICATE AUTHORITY   EXPIRES                  RESIDUAL TIME   EXTERNALLY MANAGED
+ca                      Nov 22, 2036 11:57 UTC   9y              no
+etcd-ca                 Nov 22, 2036 11:57 UTC   9y              no
+front-proxy-ca          Nov 22, 2036 11:57 UTC   9y              no
+[cp03 etcd health]
+[{"endpoint":"https://127.0.0.1:2379","health":true,"took":"9.755632ms"}]
+[cp03 etcd status]
+[{"Endpoint":"https://127.0.0.1:2379","Status":{"header":{"cluster_id":14570260197797598802,"member_id":9045138209082615100,"revision":764587,"raft_term":5},"version":"3.6.6","dbSize":67584000,"leader":7453973494756984394,"raftIndex":831488,"raftTerm":5,"raftAppliedIndex":831488,"dbSizeInUse":31330304,"storageVersion":"3.6.0","dbSizeQuota":2147483648,"downgradeInfo":{}}}]
+[API VIP /readyz?verbose]
+[+]ping ok
+[+]log ok
+[+]etcd ok
+[+]etcd-readiness ok
+[+]informer-sync ok
+[+]poststarthook/start-apiserver-admission-initializer ok
+[+]poststarthook/generic-apiserver-start-informers ok
+[+]poststarthook/priority-and-fairness-config-consumer ok
+[+]poststarthook/priority-and-fairness-filter ok
+[+]poststarthook/storage-object-count-tracker-hook ok
+[+]poststarthook/start-apiextensions-informers ok
+[+]poststarthook/start-apiextensions-controllers ok
+[+]poststarthook/crd-informer-synced ok
+[+]poststarthook/start-system-namespaces-controller ok
+[+]poststarthook/start-cluster-authentication-info-controller ok
+[+]poststarthook/start-kube-apiserver-identity-lease-controller ok
+[+]poststarthook/start-kube-apiserver-identity-lease-garbage-collector ok
+[+]poststarthook/start-legacy-token-tracking-controller ok
+[+]poststarthook/start-service-ip-repair-controllers ok
+[+]poststarthook/rbac/bootstrap-roles ok
+[+]poststarthook/scheduling/bootstrap-system-priority-classes ok
+[+]poststarthook/priority-and-fairness-config-producer ok
+[+]poststarthook/bootstrap-controller ok
+[+]poststarthook/start-kubernetes-service-cidr-controller ok
+[+]poststarthook/aggregator-reload-proxy-client-cert ok
+[+]poststarthook/start-kube-aggregator-informers ok
+[+]poststarthook/apiservice-status-local-available-controller ok
+[+]poststarthook/apiservice-status-remote-available-controller ok
+[+]poststarthook/apiservice-registration-controller ok
+[+]poststarthook/apiservice-discovery-controller ok
+[+]poststarthook/kube-apiserver-autoregistration ok
+[+]autoregister-completion ok
+[+]poststarthook/apiservice-openapi-controller ok
+[+]poststarthook/apiservice-openapiv3-controller ok
+[+]shutdown ok
+readyz check passed

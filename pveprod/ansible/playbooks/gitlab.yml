@@ -1,0 +1,11 @@
+---
+# gitlab.yml: 在 gitlab VM（172.22.92.13）部署锁定版本的 GitLab CE、内部 TLS、组件裁剪与防火墙放行。
+- name: 部署与配置 GitLab CE 服务
+  hosts: gitlab
+  gather_facts: true
+  become: true
+  roles:
+    - role: gitlab_server
+      tags: [gitlab_server]
+    - role: host_firewall
+      tags: [host_firewall]

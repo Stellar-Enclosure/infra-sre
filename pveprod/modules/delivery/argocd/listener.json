@@ -1,0 +1,11 @@
+{
+  "name": "argocd-https",
+  "hostname": "argocd.k8s.internal.egon.top",
+  "port": 443,
+  "protocol": "HTTPS",
+  "allowedRoutes": {
+    "kinds": [{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute"}],
+    "namespaces": {"from": "Selector", "selector": {"matchLabels": {"kubernetes.io/metadata.name": "argocd"}}}
+  },
+  "tls": {"mode": "Terminate", "certificateRefs": [{"group": "", "kind": "Secret", "name": "argocd-stage11-gateway-tls"}]}
+}

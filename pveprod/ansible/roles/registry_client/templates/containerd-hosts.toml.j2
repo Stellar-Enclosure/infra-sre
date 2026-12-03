@@ -1,0 +1,5 @@
+server = "https://{{ registry_client_harbor_fqdn }}"
+
+[host."https://{{ registry_client_harbor_fqdn }}"]
+  capabilities = ["pull", "resolve"]
+  ca = "/etc/containerd/certs.d/{{ registry_client_harbor_fqdn }}/ca.crt"

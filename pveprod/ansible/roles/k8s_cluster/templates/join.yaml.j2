@@ -1,0 +1,31 @@
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: JoinConfiguration
+discovery:
+  bootstrapToken:
+    apiServerEndpoint: {{ k8s_cluster_api_fqdn }}:6443
+    token: "{{ k8s_cluster_join_token.stdout }}"
+    caCertHashes:
+      - "{{ k8s_cluster_join_command.stdout.split()[6] }}"
+nodeRegistration:
+  name: {{ inventory_hostname }}
+  criSocket: unix:///run/containerd/containerd.sock
+  imagePullPolicy: IfNotPresent
+  kubeletExtraArgs:
+    - name: node-ip
+      value: {{ ansible_host }}
+{% if 'storage_nodes' in group_names %}
+  taints:
+    - key: {{ k8s_cluster_storage_taint }}
+      effect: NoSchedule
+{% elif 'control_plane' not in group_names %}
+  taints: []
+{% endif %}
+patches:
+  directory: {{ k8s_cluster_kubelet_patch_dir }}
+{% if 'control_plane' in group_names %}
+controlPlane:
+  localAPIEndpoint:
+    advertiseAddress: {{ ansible_host }}
+    bindPort: 6443
+  certificateKey: "{{ k8s_cluster_certs_key }}"
+{% endif %}

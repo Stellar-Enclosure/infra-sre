@@ -1,0 +1,173 @@
+rbac:
+  create: false
+
+imagePullSecrets: &harborPull
+  - name: stage12-harbor-pull
+
+configmapReload:
+  prometheus:
+    enabled: true
+    image:
+      repository: harbor.k8s.internal.egon.top/stage12-observability/prometheus-config-reloader
+      digest: sha256:b4adf5166416c4d8bd2c77dc12a5402f47e7a5daa27e08a3bcdf1191e94f1a23
+    containerSecurityContext: &containerSecurity
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: [ALL]
+    resources:
+      requests: {cpu: 10m, memory: 24Mi}
+      limits: {cpu: 100m, memory: 64Mi}
+
+server:
+  fullnameOverride: prometheus
+  automountServiceAccountToken: false
+  image:
+    repository: harbor.k8s.internal.egon.top/stage12-observability/prometheus
+    digest: sha256:89c1a644817e9ad70fa2af76c84898e327c1de7063735f962e8313b1e28672c3
+  baseURL: https://prometheus.k8s.internal.egon.top/
+  service:
+    servicePort: 9090
+  extraFlags:
+    - web.enable-lifecycle
+    - web.enable-remote-write-receiver
+    - enable-feature=exemplar-storage
+  retention: 15d
+  retentionSize: 8GB
+  exemplars:
+    max_exemplars: 100000
+  global:
+    evaluation_interval: 15s
+    external_labels:
+      cluster: pveprod-07-04
+  alertmanagers:
+    - static_configs:
+        - targets: [alertmanager.observability.svc.cluster.local:9093]
+  persistentVolume:
+    enabled: true
+    existingClaim: stage12-prometheus-data
+  podLabels:
+    observability.egon.top/component: prometheus
+  affinity: &allowedNodes
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: kubernetes.io/hostname
+                operator: In
+                values: [infra01, infra02, worker01, worker02]
+  securityContext: &workloadSecurity
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    fsGroup: 65534
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  containerSecurityContext: *containerSecurity
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {cpu: "1", memory: 1536Mi}
+  startupProbe:
+    enabled: true
+    periodSeconds: 5
+    failureThreshold: 60
+    timeoutSeconds: 5
+
+# The parent chart merges defaults, so each bundled scrape job is explicitly disabled.
+scrapeConfigs:
+  prometheus: {enabled: false}
+  kubernetes-api-servers: {enabled: false}
+  kubernetes-nodes: {enabled: false}
+  kubernetes-nodes-cadvisor: {enabled: false}
+  kubernetes-service-endpoints: {enabled: false}
+  kubernetes-service-endpoints-slow: {enabled: false}
+  prometheus-pushgateway: {enabled: false}
+  kubernetes-services: {enabled: false}
+  kubernetes-pods: {enabled: false}
+  kubernetes-pods-slow: {enabled: false}
+serverFiles:
+  prometheus.yml:
+    rule_files: [/etc/config/alerting_rules.yml]
+
+alertmanager:
+  enabled: true
+  fullnameOverride: alertmanager
+  image:
+    repository: harbor.k8s.internal.egon.top/stage12-observability/alertmanager
+    tag: v0.35.1@sha256:9c6c44a21180ab1aad3e3dd94a868ff0ac1870304414593d14bca5066eecf77d
+  imagePullSecrets: *harborPull
+  baseURL: https://alertmanager.k8s.internal.egon.top/
+  extraArgs:
+    cluster.listen-address: ""
+    enable-feature: receiver-name-in-metrics
+  automountServiceAccountToken: false
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: kubernetes.io/hostname
+                operator: In
+                values: [worker01, worker02]
+  podSecurityContext: *workloadSecurity
+  podLabels:
+    observability.egon.top/component: alertmanager
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 250m, memory: 192Mi}
+  persistence:
+    enabled: true
+    storageClass: ceph-rbd
+    size: 1Gi
+  extraVolumes:
+    - name: telegram
+      secret:
+        secretName: stage12-telegram
+        defaultMode: 288 # 0440
+  extraVolumeMounts:
+    - name: telegram
+      mountPath: /etc/telegram
+      readOnly: true
+  configmapReload:
+    enabled: false
+
+kube-state-metrics:
+  enabled: true
+  fullnameOverride: kube-state-metrics
+  image:
+    registry: harbor.k8s.internal.egon.top
+    repository: stage12-observability/kube-state-metrics
+    tag: v2.20.0
+    sha: sha256:01171220c7c059afc85034ffe687bfe7249e41c0cc46fbe9a5128503ceee3016
+  imagePullSecrets: *harborPull
+  prometheusScrape: false
+  affinity: *allowedNodes
+  podLabels:
+    observability.egon.top/component: kube-state-metrics
+  rbac:
+    customResourceState:
+      createClusterRoleRules: false
+  collectors:
+    - daemonsets
+    - deployments
+    - horizontalpodautoscalers
+    - jobs
+    - namespaces
+    - nodes
+    - persistentvolumeclaims
+    - persistentvolumes
+    - poddisruptionbudgets
+    - pods
+    - replicasets
+    - resourcequotas
+    - services
+    - statefulsets
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 250m, memory: 256Mi}
+
+prometheus-node-exporter:
+  enabled: false
+prometheus-pushgateway:
+  enabled: false

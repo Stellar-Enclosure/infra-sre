@@ -1,0 +1,133 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana-image-renderer
+  namespace: observability
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      observability.egon.top/component: grafana-image-renderer
+  template:
+    metadata:
+      labels:
+        observability.egon.top/component: grafana-image-renderer
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: stage12-harbor-pull
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: [infra01, infra02, worker01, worker02]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: renderer
+          image: harbor.k8s.internal.egon.top/stage12-observability/grafana-image-renderer:v5.12.12@sha256:ec64fccb9c4d30da782d63abc94714df02ae03637ab73a8eec7c7ff56229cd0c
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: stage12-grafana-renderer-auth
+                  key: token
+          ports:
+            - name: http
+              containerPort: 8081
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+              ephemeral-storage: 128Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+              ephemeral-storage: 1Gi
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            timeoutSeconds: 3
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 768Mi
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana-image-renderer
+  namespace: observability
+spec:
+  type: ClusterIP
+  selector:
+    observability.egon.top/component: grafana-image-renderer
+  ports:
+    - name: http
+      port: 8081
+      targetPort: http
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: stage12-grafana-image-renderer
+  namespace: observability
+specs:
+  - endpointSelector:
+      matchLabels:
+        observability.egon.top/component: grafana
+    ingress:
+      - fromEndpoints:
+          - matchLabels:
+              observability.egon.top/component: grafana-image-renderer
+        toPorts:
+          - ports: [{port: "3000", protocol: TCP}]
+    egress:
+      - toEndpoints:
+          - matchLabels:
+              observability.egon.top/component: grafana-image-renderer
+        toPorts:
+          - ports: [{port: "8081", protocol: TCP}]
+  - endpointSelector:
+      matchLabels:
+        observability.egon.top/component: grafana-image-renderer
+    ingress:
+      - fromEndpoints:
+          - matchLabels:
+              observability.egon.top/component: grafana
+        toPorts:
+          - ports: [{port: "8081", protocol: TCP}]
+    egress:
+      - toEndpoints:
+          - matchLabels:
+              observability.egon.top/component: grafana
+        toPorts:
+          - ports: [{port: "3000", protocol: TCP}]

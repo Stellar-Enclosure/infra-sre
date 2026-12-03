@@ -1,0 +1,18 @@
+{
+  "rules": [
+    {
+      "action": "DENY",
+      "selector": {
+        "identifier": "^docker-image://",
+        "match_type": "REGEX"
+      }
+    },
+    {
+      "action": "ALLOW",
+      "selector": {
+        "identifier": "^docker-image://harbor\\.k8s\\.internal\\.egon\\.top/",
+        "match_type": "REGEX"
+      }
+    }
+  ]
+}

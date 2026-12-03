@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Permit transparent CoreDNS proxy requests and untracked replies on eligible Alertmanager nodes.
+set -euo pipefail
+
+export KUBECONFIG="$HOME/.kube/pveprod-07-04.conf"
+action=${1:-}
+[[ $action == apply || $action == check ]] || { echo 'Usage: host-dns-proxy {apply|check}' >&2; exit 2; }
+[[ $(hostname -s) == admin && $(id -un) == ops ]]
+[[ $(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]]
+
+# CoreDNS tolerates control-plane taints. The three storage nodes have a NoSchedule
+# taint that CoreDNS does not tolerate. Adjacent eligible Pod ranges are merged.
+read -r -a dns_networks <<< '10.244.0.0/22 10.244.4.0/24 10.244.8.0/23'
+kubectl -n kube-system get deployment coredns -o json | jq -e '
+    .spec.template.spec |
+    .nodeSelector["kubernetes.io/os"] == "linux" and
+    (any(.tolerations[]?;
+        ((.effect // "") | IN("", "NoSchedule")) and
+        (.key == "node-role.kubernetes.io/storage" or ((.key // "") == "" and .operator == "Exists"))) | not)
+' >/dev/null
+
+nodes=$(kubectl get nodes -o json)
+[[ $(jq '.items | length' <<< "$nodes") == 10 ]]
+names=(cp01 cp02 cp03 infra01 infra02 storage01 storage02 storage03 worker01 worker02)
+for index in "${!names[@]}"; do
+    node=${names[index]}
+    cidr=10.244.$index.0/24
+    ip=172.22.92.$((101 + index))
+    jq -e --arg node "$node" --arg ip "$ip" --arg cidr "$cidr" '
+        .items[] | select(.metadata.name == $node) |
+        .spec.podCIDR == $cidr and any(.status.addresses[]; .type == "InternalIP" and .address == $ip)
+    ' <<< "$nodes" >/dev/null
+    [[ $(kubectl get ciliumnode "$node" -o jsonpath='{.spec.ipam.podCIDRs[0]}') == "$cidr" ]]
+    if [[ $node == storage* ]]; then
+        jq -e --arg node "$node" '.items[] | select(.metadata.name == $node) |
+          any(.spec.taints[]; .key == "node-role.kubernetes.io/storage" and .effect == "NoSchedule")' <<< "$nodes" >/dev/null
+    fi
+done
+
+for index in 8 9; do
+    node=${names[index]}
+    cidr=10.244.$index.0/24
+    ip=172.22.92.$((101 + index))
+    ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5 \
+      -i "$HOME/.ssh/cnpl_pve9_deploy" "ops@$ip" "bash -s -- '$action' '$node' '$cidr' ${dns_networks[*]}" <<'REMOTE'
+set -euo pipefail
+action=$1 node=$2 source=$3
+shift 3
+[[ $(hostname -s) == "$node" && $(sudo -n firewall-cmd --state) == running ]]
+[[ $(sudo -n firewall-cmd --get-default-zone) == public ]]
+[[ $(sudo -n firewall-cmd --get-zone-of-interface=ens18) == public ]]
+for dns_range in "$@"; do
+    for proto in udp tcp; do
+        printf -v query 'rule family="ipv4" source address="%s" destination address="%s" port port="53" protocol="%s" accept' "$source" "$dns_range" "$proto"
+        printf -v reply 'rule family="ipv4" source address="%s" destination address="%s" source-port port="53" protocol="%s" accept' "$dns_range" "$source" "$proto"
+        for rule in "$query" "$reply"; do
+            for scope in permanent runtime; do
+                args=(--zone=public)
+                [[ $scope != permanent ]] || args+=(--permanent)
+                if ! sudo -n firewall-cmd "${args[@]}" --query-rich-rule="$rule" >/dev/null; then
+                    [[ $action == apply ]]
+                    sudo -n firewall-cmd "${args[@]}" --add-rich-rule="$rule" >/dev/null
+                fi
+                sudo -n firewall-cmd "${args[@]}" --query-rich-rule="$rule" >/dev/null
+            done
+        done
+    done
+done
+printf '%s %s local CoreDNS transparent query/reply rules present at runtime and boot\n' "$node" "$source"
+REMOTE
+done

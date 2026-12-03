@@ -1,0 +1,12 @@
+spec:
+{% if k8s_cluster_patch_component == 'coredns' %}
+  template:
+    spec:
+      containers:
+        - name: coredns
+          image: {{ item.key }}@{{ item.value.rsplit('@', 1)[1] }}
+{% else %}
+  containers:
+    - name: {{ k8s_cluster_patch_component }}
+      image: {{ item.key }}@{{ item.value.rsplit('@', 1)[1] }}
+{% endif %}

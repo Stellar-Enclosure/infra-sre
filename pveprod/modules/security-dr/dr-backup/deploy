@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Stage code from the management Mac and grant the fixed PVE config stream.
+set -euo pipefail
+umask 077
+[[ ${1:-} == --install ]]
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+admin=(ssh -oBatchMode=yes -oStrictHostKeyChecking=yes -oIdentitiesOnly=yes
+       -i "$HOME/.ssh/id_ed25519_prodpve92" -J ProdPVE92 ops@172.22.92.15)
+pve=(ssh -oBatchMode=yes -oStrictHostKeyChecking=yes ProdPVE92)
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+root=$(cd ../../.. && pwd)
+python3 -B artifact_locks.py "$root" "$stage/artifact-locks.tar.gz"
+for file in artifact_locks.py collect.py backup.py publish-metrics.py prepare-admin install-admin destination.example.json \
+    cnpl-stage13-dr-backup.service cnpl-stage13-dr-backup.timer; do
+    cp -p "$file" "$stage/"
+done
+admin_stage=$("${admin[@]}" 'umask 077; mktemp -d "$HOME/.local/state/cnpl/pveprod-13-dr-deploy.XXXXXXXX"')
+[[ $admin_stage =~ ^/home/ops/\.local/state/cnpl/pveprod-13-dr-deploy\.[a-zA-Z0-9]+$ ]]
+tar --no-xattrs -czf - -C "$stage" . | "${admin[@]}" "tar -xzf - -C '$admin_stage'; '$admin_stage/prepare-admin'"
+"${pve[@]}" 'set -e; test "$(hostname -s)" = ProdPVE92; stage=$(mktemp); trap "\rm -f -- \"\$stage\"" EXIT; cat > "$stage"; bash -n "$stage"; install -m 0755 -o root -g root "$stage" /usr/local/libexec/cnpl-stage13-pve-export' < pve-export
+"${pve[@]}" 'set -e; test "$(hostname -s)" = ProdPVE92; stage=$(mktemp); trap "\rm -f -- \"\$stage\"" EXIT; cat > "$stage"; install -m 0755 -o root -g root "$stage" /usr/local/libexec/cnpl-stage13-pve-install-key' < install-pve-key.py
+"${admin[@]}" 'cat "$HOME/.cnpl-secrets/stage13-dr-backup/pve-export-key.pub"' |
+    "${pve[@]}" '/usr/local/libexec/cnpl-stage13-pve-install-key'
+"${admin[@]}" "'$admin_stage/install-admin' --install; result=\$?; rm -rf -- '$admin_stage'; exit \"\$result\""

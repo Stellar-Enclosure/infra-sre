@@ -1,0 +1,31 @@
+{
+  "ceph_fsid": "15168de2-e8b0-11f1-ad19-bc2411da042e",
+  "monitors": ["172.22.92.106:3300", "172.22.92.107:3300", "172.22.92.108:3300"],
+  "kubernetes": "v1.35.10",
+  "kube_system_uid": "d0273516-a649-4372-8292-01e7b69f9b79",
+  "charts": {
+    "ceph-csi-operator": {"version": "1.1.0", "app_version": "v1.1.0", "sha256": "e25622bbf93b0bc68c523ed47f95e06f4856db0d907dc41a1570006d2cf078e1"},
+    "ceph-csi-drivers": {"version": "1.1.0", "app_version": "v1.1.0", "sha256": "5fd7eabfd47a45139bad212c7aeb561e1f934973a2332540154b65035c4b7bd6"}
+  },
+  "snapshotter": {
+    "version": "v8.6.0",
+    "files": {
+      "client/config/crd/snapshot.storage.k8s.io_volumesnapshotclasses.yaml": "75e6565aac2c0f2949ed13ea884bbaa388cb7be576b558b709cf1168e011828d",
+      "client/config/crd/snapshot.storage.k8s.io_volumesnapshotcontents.yaml": "895a3c1e73b60f06a0deb566dd123d01bdf1b2efc5d5ff5231ff8bbcf42dafc7",
+      "client/config/crd/snapshot.storage.k8s.io_volumesnapshots.yaml": "b032116e987fb1d7d93cec7d942833adeb9d95c9bdc7e00c10b280c2fe4a6c33",
+      "deploy/kubernetes/snapshot-controller/rbac-snapshot-controller.yaml": "99c4ac480b6c9563be0d85599e29cc7b68b25a82d250b0e789726727551e8d38",
+      "deploy/kubernetes/snapshot-controller/setup-snapshot-controller.yaml": "920166ff9001203e9def2504903eb196cd1da55d520f022807cc6ac82ef8eeba"
+    }
+  },
+  "images": {
+    "operator": "harbor.k8s.internal.egon.top/bootstrap/pveprod-0705/operator:v1.1.0@sha256:e1d393dcf8cc9d01f045146896333b5126fca1f40b896e9a6008e2cbdffa2a81",
+    "plugin": "harbor.k8s.internal.egon.top/bootstrap/pveprod-0705/plugin:v3.18.2@sha256:1501c99b6090d5e85865206d44b468dbab67451d186d881e54c31ead619f9a82",
+    "provisioner": "harbor.k8s.internal.egon.top/bootstrap/pveprod-0705/provisioner:v6.3.0@sha256:54de28a6565647405647b34d092eefb4a51c7be14f29bdafc721773a5ec0600c",
+    "attacher": "harbor.k8s.internal.egon.top/bootstrap/pveprod-0705/attacher:v4.13.0@sha256:3998c70f02511068e879b2222d7d4943db86fe044dd311f7bbb90812f778ad82",
+    "resizer": "harbor.k8s.internal.egon.top/bootstrap/pveprod-0705/resizer:v2.2.1@sha256:da560f720351d2c5ed1d3f85ad5a03d3935967a0586810eb2c1ea4d3109493fa",
+    "snapshotter": "harbor.k8s.internal.egon.top/bootstrap/pveprod-0705/snapshotter:v8.6.0@sha256:87a9712e10c3a70b9070ada79611aff48174ce2f4b60f447503481d1d467be70",
+    "registrar": "harbor.k8s.internal.egon.top/bootstrap/pveprod-0705/registrar:v2.18.0@sha256:692a30d9f27d32a25ea2784d01251b73e189e9d1156dd43c58f87ad2b70ec1e6",
+    "snapshot-controller": "harbor.k8s.internal.egon.top/bootstrap/pveprod-0705/snapshot-controller:v8.6.0@sha256:d1ab1b095eb81ce689abc8b8094badc4c4ea657051749014a631f8cca876a620",
+    "probe": "harbor.k8s.internal.egon.top/bootstrap/busybox@sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4"
+  }
+}

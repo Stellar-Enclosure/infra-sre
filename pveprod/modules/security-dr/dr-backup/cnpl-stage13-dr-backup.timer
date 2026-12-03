@@ -1,0 +1,11 @@
+[Unit]
+Description=Stage 13 daily verified rolling disaster recovery backup
+ConditionHost=admin
+
+[Timer]
+OnCalendar=*-*-* 02:30:00 America/Puerto_Rico
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

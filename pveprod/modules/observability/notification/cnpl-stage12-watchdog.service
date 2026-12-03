@@ -1,0 +1,34 @@
+[Unit]
+Description=Stage 12 cluster-external Watchdog and HTTPS probes
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+ExecStart=/usr/bin/python3 -B /usr/local/libexec/cnpl-stage12-watchdog/watchdog.py
+StateDirectory=cnpl-stage12-watchdog
+StateDirectoryMode=0700
+LoadCredential=telegram-alert.env:/etc/cnpl-stage12/credentials/watchdog/telegram-alert.env
+LoadCredential=watchdog.token:/etc/cnpl-stage12/credentials/watchdog/watchdog.token
+LoadCredential=tls.crt:/etc/cnpl-stage12/credentials/watchdog/tls.crt
+LoadCredential=tls.key:/etc/cnpl-stage12/credentials/watchdog/tls.key
+LoadCredential=pve-ca.pem:/etc/cnpl-stage12/credentials/watchdog/pve-ca.pem
+LoadCredential=kube-ca.pem:/etc/cnpl-stage12/credentials/watchdog/kube-ca.pem
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

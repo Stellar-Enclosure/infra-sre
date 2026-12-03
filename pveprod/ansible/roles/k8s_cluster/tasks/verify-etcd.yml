@@ -1,0 +1,25 @@
+---
+- name: 在本机 etcd 容器查询法定组全部端点
+  ansible.builtin.command:
+    argv: >-
+      {{ k8s_cluster_kubectl_local + ['-n', 'kube-system', 'exec', 'etcd-' ~ inventory_hostname, '--',
+      'etcdctl', '--endpoints=https://127.0.0.1:2379',
+      '--cacert=/etc/kubernetes/pki/etcd/ca.crt', '--cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt',
+      '--key=/etc/kubernetes/pki/etcd/healthcheck-client.key', '--write-out=json', 'endpoint', 'health', '--cluster'] }}
+  register: k8s_cluster_etcd_health
+  until: k8s_cluster_etcd_health.rc == 0
+  delay: 3
+  retries: 20
+  changed_when: false
+
+- name: 断言已登记的 etcd 端点完整且全部健康
+  ansible.builtin.assert:
+    that:
+      - etcd | length == k8s_cluster_expected_etcd_hosts | length
+      - etcd | rejectattr('health', 'equalto', true) | length == 0
+      - etcd | map(attribute='endpoint') | sort == (etcd_expected_ips | map('regex_replace', '^', 'https://') | map('regex_replace', '$', ':2379') | sort)
+    fail_msg: etcd 健康端点与本轮控制平面登记不符。
+    quiet: true
+  vars:
+    etcd: "{{ k8s_cluster_etcd_health.stdout | from_json }}"
+    etcd_expected_ips: "{{ k8s_cluster_expected_etcd_hosts | map('extract', hostvars, 'ansible_host') | list }}"

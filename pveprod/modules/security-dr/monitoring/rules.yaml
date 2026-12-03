@@ -1,0 +1,68 @@
+groups:
+- name: cnpl.stage13.recovery
+  interval: 30s
+  rules:
+  - alert: Stage13DRBackupFailed
+    expr: |-
+      label_replace(max(cnpl_stage13_dr_backup_last_run_failed) == 1, "reason", "last-run-failed", "", ".*")
+      or label_replace(max(absent(cnpl_stage13_dr_backup_last_run_failed) or absent(cnpl_stage13_dr_backup_last_success_timestamp_seconds)), "reason", "metrics-unavailable", "", ".*")
+    for: 2m
+    keep_firing_for: 2m
+    labels:
+      severity: critical
+      cluster: pveprod-07-04
+      env: platform
+      component: backup
+    annotations:
+      summary: admin 加密灾备失败或状态指标缺失
+      description: 原因 {{ $labels.reason }}。失败状态或指标缺失持续 2 分钟；检查 admin 备份 timer、最近执行日志和已验证代，保持先新后删。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-overview/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=Stage13DRBackupFailed
+  - alert: Stage13DRBackupStale
+    expr: time() - max(cnpl_stage13_dr_backup_last_success_timestamp_seconds) > 93600
+    for: 2m
+    keep_firing_for: 2m
+    labels:
+      severity: critical
+      cluster: pveprod-07-04
+      env: platform
+      component: backup
+    annotations:
+      summary: admin 超过 26 小时无已验证的加密灾备
+      description: 已验证的成功备份时间超过 26 小时，持续确认 2 分钟。检查备份链和独立读回校验，采集源缺失由 Failed 的 metrics-unavailable 原因报告。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-overview/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=Stage13DRBackupStale
+  - alert: Stage13VeleroBackupFailed
+    expr: |-
+      label_replace((max(cnpl_stage13_velero_retention_success) == 0) or (max(velero_backup_last_status{schedule="cnpl-stage13-daily"}) == 0), "reason", "last-run-failed", "", ".*")
+      or label_replace(max(absent(cnpl_stage13_velero_retention_success) or absent(velero_backup_last_status{schedule="cnpl-stage13-daily"}) or absent(cnpl_stage13_velero_last_verified_timestamp_seconds)), "reason", "metrics-unavailable", "", ".*")
+    for: 2m
+    keep_firing_for: 2m
+    labels:
+      severity: critical
+      cluster: pveprod-07-04
+      env: platform
+      component: backup
+    annotations:
+      summary: Velero 最新备份或校验清理失败，或指标缺失
+      description: 原因 {{ $labels.reason }}。检查 Velero Backup/Schedule、retention 日志和远端读回结果，保留上一代已验证对象。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-overview/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=Stage13VeleroBackupFailed
+  - alert: Stage13VeleroBackupStale
+    expr: time() - max(cnpl_stage13_velero_last_verified_timestamp_seconds) > 93600
+    for: 2m
+    keep_firing_for: 2m
+    labels:
+      severity: critical
+      cluster: pveprod-07-04
+      env: platform
+      component: backup
+    annotations:
+      summary: Velero 超过 26 小时无已验证的备份
+      description: 最新独立读回验证时间超过 26 小时，持续确认 2 分钟。检查 Schedule 和校验器，指标缺失由 Failed 的 metrics-unavailable 原因报告。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-overview/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=Stage13VeleroBackupStale

@@ -1,0 +1,23 @@
+---
+- name: Require the pinned native Harbor metrics binding
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      python3 - <<'PYCODE'
+      import yaml
+      from pathlib import Path
+      harbor = yaml.safe_load(Path("/opt/cnpl-harbor/harbor.yml").read_text())
+      assert harbor["metric"] == {"enabled": True, "port": 9090, "path": "/metrics"}
+      text = Path("/opt/cnpl-harbor/compose.cnpl.yml").read_text()
+      assert '127.0.0.1:9091:9090' in text
+      assert 'harbor-exporter@sha256:8f220ec6a6985d2febbf1b8a3ea4b01fe8f4e2819e8e8dae8f3daef9935d2270' in text
+      PYCODE
+    executable: /bin/bash
+  changed_when: false
+
+- name: Verify all four native metrics endpoints through loopback
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:9091/metrics{{ '?comp=' + item if item != 'exporter' else '' }}"
+    use_proxy: false
+    status_code: [200]
+  loop: [exporter, core, registry, jobservice]

@@ -1,0 +1,37 @@
+{{ define "cnpl.telegram" -}}
+{{ if eq .Status "resolved" }}[已恢复]{{ else if eq .CommonLabels.severity "critical" }}[严重]{{ else if eq .CommonLabels.severity "warning" }}[警告]{{ else }}[信息]{{ end }} {{ printf "%.80s" .CommonLabels.alertname }}
+集群 {{ printf "%.40s" (or .CommonLabels.cluster "pveprod-07-04") }} · 环境 {{ printf "%.20s" (or .CommonLabels.env "platform") }}{{ with .CommonLabels.namespace }} · {{ printf "%.40s" . }}{{ end }}
+当前触发 {{ len .Alerts.Firing }} 条 · 本次恢复 {{ len .Alerts.Resolved }} 条
+{{ if .Alerts.Firing }}
+触发
+{{ range $index, $alert := .Alerts.Firing -}}
+{{ if lt $index 3 -}}
+• {{ printf "%.70s" (or $alert.Labels.pod $alert.Labels.node $alert.Labels.target $alert.Labels.queue $alert.Labels.instance "集群") }} · {{ printf "%.80s" $alert.Annotations.summary }}{{ with $alert.Annotations.value }} · 值 {{ printf "%.20s" . }}{{ end }}
+{{ with $alert.Annotations.description }}  {{ printf "%.160s" . }}
+{{ end -}}
+{{ end -}}
+{{ end -}}
+{{ if gt (len .Alerts.Firing) 3 }}其余触发项见下方告警列表。
+{{ end -}}
+{{ end -}}
+{{ if .Alerts.Resolved }}
+已恢复
+{{ range $index, $alert := .Alerts.Resolved -}}
+{{ if lt $index 3 -}}
+• {{ printf "%.70s" (or $alert.Labels.pod $alert.Labels.node $alert.Labels.target $alert.Labels.queue $alert.Labels.instance "集群") }} · {{ printf "%.80s" $alert.Annotations.summary }}
+{{ with $alert.Annotations.description }}  {{ printf "%.120s" . }}
+{{ end -}}
+{{ end -}}
+{{ end -}}
+{{ if gt (len .Alerts.Resolved) 3 }}其余恢复项见下方告警列表。
+{{ end -}}
+{{ end -}}
+Grafana https://grafana.k8s.internal.egon.top/d/stage12-overview
+{{ if le (len .CommonLabels.alertname) 80 -}}
+Alertmanager https://alertmanager.k8s.internal.egon.top/#/alerts?filter={{ printf "{alertname=%q,cluster=%q}" .CommonLabels.alertname (or .CommonLabels.cluster "pveprod-07-04") | urlquery }}
+Prometheus https://prometheus.k8s.internal.egon.top/graph?g0.expr={{ printf "ALERTS{alertname=%q}" .CommonLabels.alertname | urlquery }}&g0.tab=1
+{{ else -}}
+Alertmanager https://alertmanager.k8s.internal.egon.top/#/alerts
+Prometheus https://prometheus.k8s.internal.egon.top/alerts
+{{ end -}}
+{{- end }}

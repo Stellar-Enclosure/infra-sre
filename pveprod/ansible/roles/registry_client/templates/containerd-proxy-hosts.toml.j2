@@ -1,0 +1,6 @@
+# Managed by cnpl pveprod Ansible role: registry_client
+# {{ item.key }} 的镜像名称保留原逻辑名称，实际请求由 Harbor Proxy Cache 处理。
+server = "https://{{ registry_client_harbor_fqdn }}/v2/{{ item.value }}"
+capabilities = ["pull", "resolve"]
+ca = "/etc/containerd/certs.d/{{ registry_client_harbor_fqdn }}/ca.crt"
+override_path = true

@@ -1,0 +1,35 @@
+---
+# 在基础服务就绪后收敛私服的公网代理目录，可单独执行而不重装基础服务。
+- name: 配置 Nexus 公网依赖代理仓库
+  hosts: nexus
+  gather_facts: false
+  become: true
+  tasks:
+    - name: 收敛 Nexus 仓库、仓库组与账号权限
+      ansible.builtin.import_role:
+        name: nexus_server
+        tasks_from: repositories
+
+- name: 配置 Harbor 公网镜像代理缓存
+  hosts: harbor
+  gather_facts: false
+  become: true
+  tasks:
+    - name: 从控制端读取 Harbor 管理员凭据
+      ansible.builtin.slurp:
+        src: /home/ops/.cnpl-secrets/harbor-admin.password
+      delegate_to: admin
+      become: false
+      register: artifact_harbor_admin
+      no_log: true
+
+    - name: 配置 Harbor 上游端点与代理缓存项目
+      ansible.builtin.script: ../roles/harbor_server/files/configure_harbor.py
+      args:
+        executable: python3
+      environment:
+        CNPL_HARBOR_ADMIN_PASSWORD: "{{ artifact_harbor_admin.content | b64decode | trim }}"
+        CNPL_HARBOR_PROXY_ONLY: "1"
+      register: artifact_harbor_upstreams
+      changed_when: artifact_harbor_upstreams.rc == 0 and (artifact_harbor_upstreams.stdout | from_json).changed | bool
+      no_log: true

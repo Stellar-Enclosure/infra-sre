@@ -1,0 +1,120 @@
+---
+# 在 admin 上执行。写入现有和后续内核的启动参数，并立即应用运行时设置。
+- name: 为第 10 步存储节点配置 Redis fork 所需的内存设置
+  hosts: storage_nodes
+  order: sorted
+  serial: 1
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  vars:
+    storage_vm_ids:
+      storage01: 1006
+      storage02: 1007
+      storage03: 1008
+    storage_thp_path: /sys/kernel/mm/transparent_hugepage
+    storage_thp_arg: transparent_hugepage=never
+    storage_thp_arg_regex: '(?:[" ]|^)transparent_hugepage=never(?:[" ]|$)'
+    storage_thp_tmpfiles: /etc/tmpfiles.d/cnpl-storage-data.conf
+  tasks:
+    - name: 核对存储节点 VM 台账
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname in storage_vm_ids
+          - pve_vmid | int == storage_vm_ids[inventory_hostname]
+          - ansible_host == '172.22.92.' ~ (pve_vmid | int - 900)
+        quiet: true
+
+    - name: 读取主机名
+      ansible.builtin.command: hostname -s
+      register: storage_hostname
+      changed_when: false
+      check_mode: false
+
+    - name: 核对实际主机身份
+      ansible.builtin.assert:
+        that: storage_hostname.stdout == inventory_hostname
+        quiet: true
+
+    - name: 读取现有内核启动参数
+      ansible.builtin.command: grubby --info=ALL
+      register: storage_boot_entries
+      changed_when: false
+      check_mode: false
+
+    - name: 验证已登记内核启动条目
+      ansible.builtin.assert:
+        that: storage_boot_args | length > 0
+        quiet: true
+      vars:
+        storage_boot_args: "{{ storage_boot_entries.stdout_lines | select('match', '^args=') | list }}"
+
+    - name: 在所有内核启动条目关闭 THP
+      ansible.builtin.command:
+        argv:
+          - grubby
+          - --update-kernel=ALL
+          - "--args={{ storage_thp_arg }}"
+      when: >-
+        storage_boot_entries.stdout_lines | select('match', '^args=')
+        | reject('search', storage_thp_arg_regex) | list | length > 0
+
+    - name: 持久化并应用内存 overcommit 设置
+      ansible.posix.sysctl:
+        name: vm.overcommit_memory
+        value: '1'
+        sysctl_file: /etc/sysctl.d/99-cnpl-storage-data.conf
+        sysctl_set: true
+        reload: false
+
+    - name: 读取运行时 THP 分配和碎片整理策略
+      ansible.builtin.command:
+        argv: [cat, "{{ storage_thp_path }}/enabled", "{{ storage_thp_path }}/defrag"]
+      register: storage_thp_live
+      changed_when: false
+      check_mode: false
+
+    - name: 持久化 THP 分配和碎片整理的 sysfs 设置
+      ansible.builtin.copy:
+        dest: "{{ storage_thp_tmpfiles }}"
+        content: |
+          w {{ storage_thp_path }}/enabled - - - - never
+          w {{ storage_thp_path }}/defrag - - - - never
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: 应用运行时 THP 设置
+      ansible.builtin.command:
+        argv: [systemd-tmpfiles, --create, "{{ storage_thp_tmpfiles }}"]
+      when: storage_thp_live.stdout_lines | select('search', '\[never\]') | list | length != 2
+
+    - name: 复核启动参数及运行时设置
+      when: not ansible_check_mode
+      block:
+        - name: 读取当前内核启动条目
+          ansible.builtin.command: grubby --info=ALL
+          register: storage_boot_entries_after
+          changed_when: false
+
+        - name: 读取运行时 THP 分配和碎片整理策略
+          ansible.builtin.command:
+            argv: [cat, "{{ storage_thp_path }}/enabled", "{{ storage_thp_path }}/defrag"]
+          register: storage_thp_after
+          changed_when: false
+
+        - name: 读取生效的内存 overcommit 设置
+          ansible.builtin.command: sysctl -n vm.overcommit_memory
+          register: storage_overcommit_after
+          changed_when: false
+
+        - name: 核对 THP 和内存 overcommit
+          ansible.builtin.assert:
+            that:
+              - storage_boot_args_after | length > 0
+              - storage_boot_args_after | reject('search', storage_thp_arg_regex) | list | length == 0
+              - storage_thp_after.stdout_lines | select('search', '\[never\]') | list | length == 2
+              - storage_overcommit_after.stdout == '1'
+            quiet: true
+          vars:
+            storage_boot_args_after: "{{ storage_boot_entries_after.stdout_lines | select('match', '^args=') | list }}"

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+here=$(cd -- "$(dirname -- "$0")" && pwd)
+export KUBECONFIG="$HOME/.kube/pveprod-07-04.conf"
+[[ $(hostname -s) == admin && $(id -un) == ops ]]
+[[ $(kubectl get ns kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]]
+[[ $(kubectl get ns observability -o jsonpath='{.metadata.labels.app\.kubernetes\.io/part-of}') == pveprod-stage12 ]]
+[[ $(kubectl -n cnpl-0801 get gateway internal -o jsonpath='{.status.addresses[0].value}') == 172.22.92.201 ]]
+apply() { kubectl apply --server-side --field-manager=cnpl-stage12-lgt "$@"; }
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+IFS=$'\t' read -r _ _ digest < <(awk -F '\t' '$1 == "nginx-unprivileged"' "$here/../artifacts/images.tsv")
+[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+image="harbor.k8s.internal.egon.top/stage12-observability/nginx-unprivileged@$digest"
+dns_ip=$(kubectl -n kube-system get svc kube-dns -o jsonpath='{.spec.clusterIP}')
+[[ $dns_ip =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+sed "s/__DNS_IP__/$dns_ip/" "$here/edge.conf" >"$scratch/nginx.conf"
+printf 'OK\n' >"$scratch/index.txt"
+python3 "$here/edge-credentials.py"
+kubectl -n observability create configmap stage12-edge --from-file="$scratch/nginx.conf" --from-file="$scratch/index.txt" \
+    --dry-run=client -o json | apply -f -
+config_sha=$(sha256sum "$scratch/nginx.conf" | cut -d' ' -f1)
+sed -e "s|__EDGE_IMAGE__|$image|g" -e "s|__EDGE_CONFIG_SHA__|$config_sha|g" "$here/edge-workload.yaml" >"$scratch/edge.yaml"
+apply --dry-run=server -f "$scratch/edge.yaml"
+apply -f "$scratch/edge.yaml"
+kubectl -n observability rollout status deploy/stage12-edge --timeout=180s

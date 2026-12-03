@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+[[ "$(hostname -s)" == admin && "$HOME" == /home/ops ]]
+
+registry=harbor.k8s.internal.egon.top
+artifact_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+export registry scratch
+python3 - <<'PY'
+import base64
+import json
+import os
+from pathlib import Path
+
+robots = json.loads((Path.home() / ".cnpl-secrets/stage11-harbor-robots.json").read_text())
+for name in ("platform-import", "platform-runner", "platform-argocd"):
+    record = robots[name]
+    auth = base64.b64encode(f"{record['name']}:{record['secret']}".encode()).decode()
+    data = {"auths": {os.environ["registry"]: {"auth": auth}}}
+    (Path(os.environ["scratch"]) / f"{name}.json").write_text(json.dumps(data))
+PY
+
+mirror() {
+    local name src digest destination tag current src_sha
+    IFS=$'\t' read -r name src digest <<< "$1"
+    tag=${src##*:}
+    destination="$registry/stage11-platform/$name"
+    if current=$(skopeo inspect --authfile "$scratch/platform-import.json" --raw \
+        "docker://$destination:$tag" 2>"$scratch/$name.err" | sha256sum); then
+        [[ "sha256:${current%% *}" == "$digest" ]] || {
+            printf 'Refusing to replace an existing tag with a different digest: %s:%s\n' "$destination" "$tag" >&2
+            return 1
+        }
+    elif grep -Eqi 'manifest unknown|name unknown|(artifact|repository).* not found' "$scratch/$name.err"; then
+        src_sha=$(skopeo --override-os linux --override-arch amd64 inspect --raw \
+            "docker://$registry/${src%:*}@$digest" | sha256sum)
+        [[ "sha256:${src_sha%% *}" == "$digest" ]]
+        skopeo copy --quiet --retry-times 2 --preserve-digests \
+            --dest-authfile "$scratch/platform-import.json" \
+            "docker://$registry/${src%:*}@$digest" "docker://$destination:$tag"
+    else
+        cat "$scratch/$name.err" >&2
+        return 1
+    fi
+    local account manifest
+    for account in platform-runner platform-argocd; do
+        manifest=$(skopeo inspect --authfile "$scratch/$account.json" --raw \
+            "docker://$destination@$digest" | sha256sum)
+        [[ "sha256:${manifest%% *}" == "$digest" ]]
+    done
+    printf '%s:%s@%s\n' "$destination" "$tag" "$digest"
+}
+export -f mirror
+
+select_images() {
+    local row name requested
+    while IFS= read -r row; do
+        [[ -n "$row" && "$row" != \#* ]] || continue
+        if (( $# == 0 )); then
+            printf '%s\0' "$row"
+        else
+            name=${row%%$'\t'*}
+            for requested; do
+                [[ "$name" != "$requested" ]] || printf '%s\0' "$row"
+            done
+        fi
+    done < "$artifact_dir/images.tsv"
+}
+
+select_images "$@" | xargs -0 -r -P 4 -n 1 bash -euo pipefail -c 'mirror "$1"' --

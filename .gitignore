@@ -1,0 +1,11 @@
+.DS_Store
+__pycache__/
+*.pyc
+.env
+.env.*
+*.key
+*.pem
+pveprod/tls/
+pveprod/modules/host-network/egress/clash.local.yaml
+pveprod/modules/host-network/egress/dist/
+pveprod/ansible/roles/harbor_server/files/harbor-online-installer-*.tgz

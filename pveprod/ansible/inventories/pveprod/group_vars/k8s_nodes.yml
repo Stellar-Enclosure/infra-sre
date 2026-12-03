@@ -1,0 +1,79 @@
+---
+# 十台 Kubernetes 节点公共配置（07-02）：Nexus K8s/Docker 私服、防火墙 ipset/规则与锁定软件版本。
+repo_client_k8s_enabled: true
+
+host_firewall_extra_ipsets:
+  cnpl-k8s-nodes:
+    - 172.22.92.101
+    - 172.22.92.102
+    - 172.22.92.103
+    - 172.22.92.104
+    - 172.22.92.105
+    - 172.22.92.106
+    - 172.22.92.107
+    - 172.22.92.108
+    - 172.22.92.109
+    - 172.22.92.110
+  cnpl-k8s-cp:
+    - 172.22.92.101
+    - 172.22.92.102
+    - 172.22.92.103
+
+# 所有 K8s 节点共享的集群内通信规则（与各角色 host_firewall_role_rich_rules 合并）
+host_firewall_rich_rules:
+  - 'rule family="ipv4" source ipset="cnpl-k8s-nodes" port port="10250" protocol="tcp" accept'
+  - 'rule family="ipv4" source address="172.22.92.15/32" port port="10250" protocol="tcp" accept'
+  - 'rule family="ipv4" source ipset="cnpl-k8s-nodes" port port="8472" protocol="udp" accept'
+  - 'rule family="ipv4" source ipset="cnpl-k8s-nodes" port port="4240" protocol="tcp" accept'
+  - 'rule family="ipv4" source ipset="cnpl-k8s-nodes" port port="4244" protocol="tcp" accept'
+  # Hubble Relay is a Pod and authenticates to host-network agents using mTLS.
+  - 'rule family="ipv4" source address="10.244.0.0/16" port port="4244" protocol="tcp" accept'
+  - 'rule family="ipv4" source ipset="cnpl-k8s-nodes" port port="4245" protocol="tcp" accept'
+
+# 07-04 收回 07-02 的通用 NodePort 放行。实际面板仍由 endpoint CNP 校验真实 PVE 源地址。
+host_firewall_removed_rich_rules:
+  - 'rule family="ipv4" source address="172.22.92.0/24" port port="30000-32767" protocol="tcp" accept'
+  - 'rule family="ipv4" source address="172.22.92.0/24" port port="30000-32767" protocol="udp" accept'
+  # 09 撤回 PVE 到旧面板 NodePort 的放行。
+  - 'rule family="ipv4" source address="172.22.92.1/32" port port="30000-32767" protocol="tcp" accept'
+
+# --- k8s_node 基线锁定版本、内核参数与镜像摘要（供 k8s-node.yml 与 verify-07-02.yml 共同引用） ---
+k8s_node_containerd_pkg: containerd.io-2.4.2-4.el10.x86_64
+k8s_node_cri_tools_pkg: cri-tools-1.35.0-150500.1.1.x86_64
+k8s_node_cni_pkg: kubernetes-cni-1.8.0-150500.1.1.x86_64
+k8s_node_kubeadm_pkg: kubeadm-1.35.10-150500.1.1.x86_64
+k8s_node_kubelet_pkg: kubelet-1.35.10-150500.1.1.x86_64
+k8s_node_kubectl_pkg: kubectl-1.35.10-150500.1.1.x86_64
+
+k8s_node_locked_packages:
+  - "{{ k8s_node_containerd_pkg }}"
+  - "{{ k8s_node_cri_tools_pkg }}"
+  - "{{ k8s_node_cni_pkg }}"
+  - "{{ k8s_node_kubeadm_pkg }}"
+  - "{{ k8s_node_kubelet_pkg }}"
+  - "{{ k8s_node_kubectl_pkg }}"
+
+k8s_node_kernel_modules:
+  - overlay
+  - br_netfilter
+  - nf_conntrack
+  - nf_tables
+  - ip_tables
+  - iptable_filter
+  - iptable_nat
+  - xt_conntrack
+
+k8s_node_sysctls:
+  net.ipv4.ip_forward: "1"
+  net.bridge.bridge-nf-call-iptables: "1"
+  net.bridge.bridge-nf-call-ip6tables: "1"
+  net.ipv4.conf.all.rp_filter: "0"
+  net.ipv4.conf.default.rp_filter: "0"
+  fs.inotify.max_user_watches: "1048576"
+  fs.inotify.max_user_instances: "8192"
+  vm.max_map_count: "262144"
+
+k8s_node_harbor_fqdn: harbor.k8s.internal.egon.top
+k8s_node_containerd_certs_dir: /etc/containerd/certs.d
+k8s_node_sandbox_image: "harbor.k8s.internal.egon.top/bootstrap/pause:3.10.1"
+k8s_node_test_image: "harbor.k8s.internal.egon.top/bootstrap/busybox@sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4"

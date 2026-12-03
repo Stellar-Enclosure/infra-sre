@@ -1,0 +1,45 @@
+gitlabUrl: "https://gitlab.svc.internal.egon.top/"
+certsSecretName: stage11-internal-ca
+concurrent: 1
+checkInterval: 3
+shutdown_timeout: 1800
+terminationGracePeriodSeconds: 1810
+replicas: 1
+strategy:
+  type: Recreate
+unregisterRunners: false
+imagePullPolicy: IfNotPresent
+imagePullSecrets:
+  - name: stage11-harbor-pull
+podSecurityContext:
+  runAsUser: 100
+  runAsGroup: 65533
+  fsGroup: 65533
+  seccompProfile:
+    type: RuntimeDefault
+livenessProbe:
+  enabled: false
+readinessProbe:
+  initialDelaySeconds: 5
+  periodSeconds: 10
+startupProbe:
+  exec:
+    command:
+      - /usr/bin/pgrep
+      - -f
+      - "[g]itlab-runner run"
+  periodSeconds: 5
+  failureThreshold: 24
+rbac:
+  create: false
+serviceAccount:
+  create: true
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    cpu: 400m
+    memory: 256Mi
+nodeSelector:
+  node-role.kubernetes.io/worker: ""

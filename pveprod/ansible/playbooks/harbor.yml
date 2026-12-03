@@ -1,0 +1,11 @@
+---
+# harbor.yml: 在 harbor VM（172.22.92.12）部署 Docker CE、Harbor v2.15.5、内部 TLS/HTTP2 反代、项目/机器人与防火墙放行。
+- name: 部署与配置 Harbor OCI 仓库服务
+  hosts: harbor
+  gather_facts: true
+  become: true
+  roles:
+    - role: harbor_server
+      tags: [harbor_server]
+    - role: host_firewall
+      tags: [host_firewall]

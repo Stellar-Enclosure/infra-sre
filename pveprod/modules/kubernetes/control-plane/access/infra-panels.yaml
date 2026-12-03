@@ -1,0 +1,160 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: panel-ingress
+  namespace: cnpl-panel-ingress
+spec:
+  selector:
+    matchLabels:
+      app: panel-ingress
+  template:
+    metadata:
+      labels:
+        app: panel-ingress
+    spec:
+      nodeSelector:
+        node-role.kubernetes.io/infra: ""
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: nginx
+          # Reuse the Nginx binary from the mirrored Hubble frontend image.
+          image: harbor.k8s.internal.egon.top/bootstrap/pveprod-0704/hubble-ui:v0.13.6@sha256:baaa170c8c3012f84c3da2522a09d1e4c81dba3ec6e7aa9ef0825d6a83539b32
+          command: [nginx, -c, /etc/panel-nginx/nginx.conf, -g, 'daemon off;']
+          ports:
+            - name: https
+              containerPort: 8443
+              hostPort: 443
+              protocol: TCP
+          readinessProbe:
+            tcpSocket:
+              port: https
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/panel-nginx
+              readOnly: true
+            - name: tls
+              mountPath: /etc/panel-tls
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: panel-nginx
+        - name: tls
+          secret:
+            secretName: panel-tls
+            defaultMode: 0440
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: panel-ingress
+  namespace: cnpl-panel-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app: panel-ingress
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: 10.77.21.0/24
+      ports:
+        - port: 8443
+          protocol: TCP
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: headlamp
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: headlamp
+              app.kubernetes.io/instance: headlamp
+      ports:
+        - {port: 4466, protocol: TCP}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: hubble-ui
+      ports:
+        - {port: 8081, protocol: TCP}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-panel-ingress
+  namespace: headlamp
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: headlamp
+      app.kubernetes.io/instance: headlamp
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpl-panel-ingress
+          podSelector:
+            matchLabels:
+              app: panel-ingress
+      ports:
+        - {port: 4466, protocol: TCP}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-panel-ingress
+  namespace: kube-system
+spec:
+  podSelector:
+    matchLabels:
+      k8s-app: hubble-ui
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpl-panel-ingress
+          podSelector:
+            matchLabels:
+              app: panel-ingress
+      ports:
+        - {port: 8081, protocol: TCP}

@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+export KUBECONFIG="$HOME/.kube/pveprod-07-04.conf"
+export PATH="$HOME/.local/bin:$PATH"
+
+[[ $(hostname -s) == admin && $(id -un) == ops ]]
+[[ $(kubectl get ns kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]]
+[[ $(kubectl get ns observability -o jsonpath='{.metadata.labels.app\.kubernetes\.io/part-of}') == pveprod-stage12 ]]
+[[ $(kubectl get --raw=/readyz) == ok ]]
+chart="$HOME/.local/state/cnpl-stage11/artifacts/charts/gitlab-runner-0.94.4.tgz"
+printf '%s  %s\n' a96111d8f08f0e61e4cae669d7120ffd77126bcc110290695cb195a13a77cf83 "$chart" | sha256sum --check --status
+state="$HOME/.local/state/cnpl/pveprod-12-runner-metrics"
+install -d -m 0700 "$state"
+exec 9>"$state/lock"
+flock -n 9
+run=$(mktemp -d "$state/run.XXXXXXXX")
+kube=(kubectl -n ci-runner --request-timeout=15s)
+release_helm=(helm -n ci-runner)
+releases=(stage11-release stage11-unprotected-smoke)
+overlay=(--set metrics.enabled=true --set metrics.port=9252)
+
+prepare_policy() {
+    "${kube[@]}" get cnp manager -o json >"$run/before.policy.json"
+    jq -e '
+      . as $original |
+      [{fromEntities:["host","remote-node","world","ingress","health","kube-apiserver"]}] as $denied |
+      [{fromEndpoints:[{matchLabels:{"k8s:io.kubernetes.pod.namespace":"observability",
+                    "k8s:observability.egon.top/component":"alloy-cluster"}}],
+        toPorts:[{ports:[{port:"9252",protocol:"TCP"}]}]}] as $allowed |
+      if .spec.endpointSelector != {} or (.spec.egress | length) != 3 then
+        error("Unexpected Stage 11 manager selection or egress")
+      elif .spec.ingressDeny == $denied and .spec.ingress == $allowed and .spec.enableDefaultDeny.ingress == true then
+        []
+      elif .spec.ingressDeny != [{fromEntities:["all"]}] or (.spec | has("ingress") or has("enableDefaultDeny")) then
+        error("Unexpected Stage 11 manager ingress")
+      else
+        [ {op:"test",path:"/metadata/resourceVersion",value:$original.metadata.resourceVersion},
+          {op:"replace",path:"/spec/ingressDeny",value:$denied},
+          {op:"add",path:"/spec/ingress",value:$allowed},
+          {op:"add",path:"/spec/enableDefaultDeny",value:{ingress:true}} ]
+      end
+    ' "$run/before.policy.json" >"$run/policy.patch.json"
+    if [[ $(jq length "$run/policy.patch.json") != 0 ]]; then
+        "${kube[@]}" patch cnp manager --type=json --patch-file "$run/policy.patch.json" --dry-run=server -o name
+    fi
+}
+
+preview() {
+    for release in "${releases[@]}"; do
+        "${release_helm[@]}" history "$release" -o json | jq -er '
+          last | select(.status == "deployed" and .chart == "gitlab-runner-0.94.4") | .revision
+        ' >"$run/$release.revision"
+        "${release_helm[@]}" get values "$release" -o json >"$run/$release.values.json"
+        "${release_helm[@]}" template "$release" "$chart" -f "$run/$release.values.json" >"$run/$release.before.yaml"
+        "${release_helm[@]}" template "$release" "$chart" -f "$run/$release.values.json" "${overlay[@]}" >"$run/$release.after.yaml"
+        python3 - "$run/$release.before.yaml" "$run/$release.after.yaml" <<'PY'
+import sys
+import yaml
+
+def load(filename):
+    with open(filename) as stream:
+        docs = [d for d in yaml.safe_load_all(stream) if d and "kind" in d]
+    return {(d["kind"], d["metadata"]["name"]): d for d in docs}
+
+before, after = (load(path) for path in sys.argv[1:])
+assert before.keys() == after.keys(), "Metrics enabled an unapproved resource"
+changed = [key for key, obj in before.items() if obj != after[key]]
+assert all(kind in {"ConfigMap", "Deployment"} for kind, name in changed), "Non-metrics resource changed"
+for key in before:
+    if key[0] == "ConfigMap":
+        config = after[key]["data"]["config.toml"]
+        assert 'listen_address = ":9252"' in config
+        old = before[key]["data"]["config.toml"]
+        assert old == config or old == config.replace('listen_address = ":9252"\n', "")
+    if key[0] == "Deployment":
+        a, b = (item[key]["spec"]["template"]["spec"] for item in (before, after))
+        assert a == b, "Manager Pod spec changed beyond scrape annotations"
+        image = b["containers"][0]["image"]
+        assert "@sha256:" in image and "harbor.k8s.internal.egon.top/" in image
+print("Preview: locked chart and image, only metrics listener and Pod annotations change")
+PY
+    done
+    prepare_policy
+}
+
+idle() {
+    for ns in ci-build ci-check; do
+        [[ $(kubectl -n "$ns" get pods -o json | jq '[.items[] | select(.status.phase | IN("Pending","Running","Unknown"))] | length') == 0 ]] || return 1
+    done
+    local open
+    open=$(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
+      -i "$HOME/.ssh/cnpl_pve9_deploy" ops@172.22.92.13 'test "$(hostname -s)" = gitlab && sudo -n gitlab-rails runner -' <<'RUBY'
+puts Ci::Build.where(status: %w[created pending preparing running waiting_for_resource]).count
+RUBY
+    )
+    [[ $open == 0 ]]
+}
+
+apply_policy() {
+    if [[ $(jq length "$run/policy.patch.json") == 0 ]]; then return; fi
+    "${kube[@]}" patch cnp manager --type=json --patch-file "$run/policy.patch.json" -o name
+    "${kube[@]}" get cnp manager -o json >"$run/applied.policy.json"
+}
+
+restore_policy() {
+    if [[ ! -f "$run/applied.policy.json" ]]; then return; fi
+    jq -en --slurpfile before "$run/before.policy.json" --slurpfile applied "$run/applied.policy.json" '
+      [{op:"test",path:"/metadata/uid",value:$before[0].metadata.uid},
+       {op:"test",path:"/spec",value:$applied[0].spec},
+       {op:"replace",path:"/spec",value:$before[0].spec}]' >"$run/restore.policy.patch.json"
+    "${kube[@]}" patch cnp manager --type=json --patch-file "$run/restore.policy.patch.json" -o name
+}
+
+wait_scrapes() {
+    local hit
+    for _ in {1..15}; do
+        hit=$(curl --fail --silent --show-error --max-time 7 --get \
+          https://prometheus.k8s.internal.egon.top/api/v1/query \
+          --data-urlencode 'query=count((up{job="gitlab-runner"} == 1) and (time()-timestamp(up{job="gitlab-runner"}) < 45))' |
+          jq -r '.data.result[0].value[1] // 0')
+        if [[ $hit == 2 ]]; then return 0; fi
+        sleep 4
+    done
+    return 1
+}
+
+deploy() {
+    local previous
+    local -a updated=()
+    preview
+    idle || { printf 'Runner jobs are active. No changes applied.\n' >&2; return 1; }
+    apply_policy || return 1
+    for release in "${releases[@]}"; do
+        if jq -e '.metrics.enabled == true and .metrics.port == 9252' "$run/$release.values.json" >/dev/null; then continue; fi
+        if ! idle; then
+            printf 'Runner job activity started during the operation. No further manager changes.\n' >&2
+            if (( ${#updated[@]} == 0 )); then restore_policy; fi
+            return 1
+        fi
+        previous=$(cat "$run/$release.revision")
+        if ! "${release_helm[@]}" upgrade "$release" "$chart" --reuse-values "${overlay[@]}" \
+            --rollback-on-failure --wait --timeout=8m ||
+           ! "${kube[@]}" rollout status "deployment/$release" --timeout=100s; then
+            if idle; then "${release_helm[@]}" rollback "$release" "$previous" --wait --timeout=8m; fi
+            if (( ${#updated[@]} == 0 )); then restore_policy; fi
+            return 1
+        fi
+        updated+=("$release")
+    done
+    [[ $("${kube[@]}" get cnp manager -o json | jq -r '.status.conditions[] | select(.type=="Valid") | .status') == True ]]
+    wait_scrapes
+    printf 'GitLab Runner Stage 11 release and smoke manager endpoints are healthy in Prometheus.\n'
+}
+
+case "${1:-}" in
+    preview) preview ;;
+    apply) [[ ${2:-} == --confirmed-idle ]] && deploy ;;
+    *) printf 'Usage: %s {preview | apply --confirmed-idle}\n' "$0" >&2; exit 2 ;;
+esac

@@ -1,0 +1,144 @@
+{{- include "baseline-java.scope" . -}}
+{{- if ne .Values.rollout.enabled (eq .Release.Namespace "baseline-prod") -}}
+{{- fail "Use a Rollout in baseline-prod and a Deployment in baseline-test" -}}
+{{- end }}
+{{- if .Values.rollout.enabled }}
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+{{- else }}
+apiVersion: apps/v1
+kind: Deployment
+{{- end }}
+metadata:
+  name: baseline-java
+  labels:
+    {{- include "baseline-java.selector" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  revisionHistoryLimit: 3
+  minReadySeconds: 5
+  progressDeadlineSeconds: 300
+  strategy:
+    {{- if .Values.rollout.enabled }}
+    canary:
+      stableService: baseline-java-stable
+      canaryService: baseline-java-canary
+      maxSurge: 100%
+      maxUnavailable: 0
+      dynamicStableScale: false
+      scaleDownDelaySeconds: 30
+      abortScaleDownDelaySeconds: 30
+      trafficRouting:
+        plugins:
+          argoproj-labs/gatewayAPI:
+            httpRoute: baseline-java
+            namespace: {{ .Release.Namespace }}
+      steps:
+        - setWeight: 10
+        {{- if .Values.rollout.analysis.enabled }}
+        - analysis:
+            templates:
+              - templateName: baseline-java-prometheus
+            args:
+              - name: canary-hash
+                valueFrom:
+                  podTemplateHashValue: Latest
+        {{- end }}
+        - pause: {}
+        - setWeight: 50
+        - pause: {}
+    {{- else }}
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+    {{- end }}
+  selector:
+    matchLabels:
+      {{- include "baseline-java.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "baseline-java.selector" . | nindent 8 }}
+        access.platform-data.egon.top/{{ .Values.pgInstance }}: "true"
+        access.platform-data.egon.top/{{ .Values.redisInstance }}: "true"
+        access.platform-data.egon.top/{{ .Values.rabbitInstance }}: "true"
+    spec:
+      {{- include "baseline-java.pod-base" . | nindent 6 }}
+      terminationGracePeriodSeconds: 45
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "baseline-java.selector" . | nindent 14 }}
+      containers:
+        - name: java
+          {{- include "baseline-java.container-base" . | nindent 10 }}
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: management
+              containerPort: 8081
+          env:
+            - name: JAVA_TOOL_OPTIONS
+              value: "-XX:MaxRAMPercentage=45 -XX:ActiveProcessorCount=2"
+            - name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+              value: {{ .Values.stage12.tracesEndpoint | quote }}
+            - name: BASELINE_RELEASE_PROBE_FAILURE
+              value: {{ .Values.stage12.releaseProbeFailure | quote }}
+            - name: BASELINE_LOAD_PROBE_ENABLED
+              value: {{ .Values.stage12.loadProbeEnabled | quote }}
+            {{- with .Values.banner }}
+            - name: BASELINE_BANNER
+              value: {{ . | quote }}
+            {{- end }}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: PG_RW_HOST
+              value: {{ printf "%s-rw.%s.svc.cluster.local" .Values.pgInstance .Values.dataNamespace | quote }}
+            - name: PG_RO_HOST
+              value: {{ printf "%s-ro.%s.svc.cluster.local" .Values.pgInstance .Values.dataNamespace | quote }}
+            - name: REDIS_HOST
+              value: {{ printf "%s-leader.%s.svc.cluster.local" .Values.redisInstance .Values.dataNamespace | quote }}
+            - name: RABBIT_HOST
+              value: {{ printf "%s.%s.svc.cluster.local" .Values.rabbitInstance .Values.dataNamespace | quote }}
+            - name: RABBIT_VHOST
+              value: {{ .Values.rabbitVhost | quote }}
+            {{- include "baseline-java.credentials" (dict "prefix" "PG" "secret" (printf "%s-runtime-auth" .Values.pgInstance)) | nindent 12 }}
+            {{- include "baseline-java.credentials" (dict "prefix" "REDIS" "secret" (printf "%s-app-auth" .Values.redisInstance)) | nindent 12 }}
+            {{- include "baseline-java.credentials" (dict "prefix" "RABBIT_PUBLISHER" "secret" (printf "%s-publisher" .Values.rabbitInstance)) | nindent 12 }}
+            {{- include "baseline-java.credentials" (dict "prefix" "RABBIT_CONSUMER" "secret" (printf "%s-consumer" .Values.rabbitInstance)) | nindent 12 }}
+          resources:
+            requests:
+              cpu: 150m
+              memory: 256Mi
+              ephemeral-storage: 32Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+              ephemeral-storage: 128Mi
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 8
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: management
+            periodSeconds: 3
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: management
+            periodSeconds: 5
+            timeoutSeconds: 4
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: management
+            periodSeconds: 10
+            timeoutSeconds: 2

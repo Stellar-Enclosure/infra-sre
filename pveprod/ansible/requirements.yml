@@ -1,0 +1,4 @@
+# Ansible 集合，安装到 pveprod/ansible/collections/（已在 .gitignore 中排除）。
+# 不锁定补丁版本；由 bootstrap-admin 依据 requires_ansible 元数据与模块加载选择最新稳定兼容版本。
+collections:
+  - name: ansible.posix

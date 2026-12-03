@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+source_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+gateway="$source_root/modules/gateway/gateway.yaml"
+rgw="$source_root/modules/storage-data/rgw-s3.py"
+if [[ ! -s "$gateway" || ! -r "$gateway" || ! -s "$rgw" || ! -r "$rgw" ]]; then
+  printf 'Missing module input: sync the Gateway manifest and RGW probe before this drill.\n' >&2
+  exit 1
+fi
+python=${1:?provide the S3 client Python environment}
+kubeconfig="$HOME/.kube/pveprod-07-04.conf"
+kubectl08() { /usr/bin/kubectl --kubeconfig "$kubeconfig" -n cnpl-0801 "$@"; }
+test "$(hostname -s)" = admin
+test "$(id -un)" = ops
+test "$(kubectl08 get httproutes -o name)" = httproute.gateway.networking.k8s.io/probe
+test "$(kubectl08 get gateway internal -o jsonpath='{.spec.listeners[*].hostname}')" = 'gateway-08.k8s.internal.egon.top gateway-08.k8s.internal.egon.top'
+test -z "$(kubectl08 get gateway internal -o jsonpath='{.status.listeners[?(@.attachedRoutes>1)].name}')"
+
+sudo -n systemd-run --unit=cnpl-0801-gateway-restore --on-active=180s --uid=ops \
+  /usr/bin/kubectl --kubeconfig "$kubeconfig" apply --server-side --field-manager cnpl-0801 -f "$gateway"
+restore() {
+  kubectl08 apply --server-side --field-manager cnpl-0801 -f "$gateway"
+  kubectl08 wait --for=condition=Programmed gateway/internal --timeout=90s
+  sudo -n systemctl stop cnpl-0801-gateway-restore.timer
+}
+trap restore EXIT
+kubectl08 delete gateway internal --wait --timeout=20s
+kubectl08 wait --for=delete service/cilium-gateway-internal --timeout=40s
+"$python" -B "$rgw" smoke
+restore
+trap - EXIT
+curl --noproxy '*' --cacert "$HOME/.cnpl-pki/root/ca.crt" --connect-timeout 2 --max-time 5 --retry 5 --retry-connrefused --retry-delay 2 \
+  -fsS https://gateway-08.k8s.internal.egon.top/

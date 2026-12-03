@@ -1,0 +1,107 @@
+[
+  {
+    "host": "admin.mgmt.internal.egon.top",
+    "port": 9444
+  },
+  {
+    "host": "alertmanager.k8s.internal.egon.top",
+    "port": 443
+  },
+  {
+    "host": "api.k8s.internal.egon.top",
+    "port": 6443,
+    "trust": "kubernetes"
+  },
+  {
+    "host": "argocd.k8s.internal.egon.top",
+    "port": 443
+  },
+  {
+    "host": "baseline-prod.k8s.internal.egon.top",
+    "port": 443
+  },
+  {
+    "host": "baseline-test.k8s.internal.egon.top",
+    "port": 443
+  },
+  {
+    "host": "ceph.egon.top",
+    "port": 443
+  },
+  {
+    "host": "console.k8s.internal.egon.top",
+    "port": 443
+  },
+  {
+    "host": "dashboard.k8s.internal.egon.top",
+    "port": 443
+  },
+  {
+    "host": "gateway-08.k8s.internal.egon.top",
+    "port": 443
+  },
+  {
+    "host": "gitlab.egon.top",
+    "port": 443
+  },
+  {
+    "host": "gitlab.svc.internal.egon.top",
+    "port": 443
+  },
+  {
+    "host": "grafana.k8s.internal.egon.top",
+    "port": 443
+  },
+  {
+    "host": "harbor.egon.top",
+    "port": 443
+  },
+  {
+    "host": "harbor.k8s.internal.egon.top",
+    "port": 443
+  },
+  {
+    "host": "hubble.k8s.internal.egon.top",
+    "port": 443
+  },
+  {
+    "host": "ingest.k8s.internal.egon.top",
+    "port": 443
+  },
+  {
+    "host": "nexus.egon.top",
+    "port": 443
+  },
+  {
+    "host": "nexus.svc.internal.egon.top",
+    "port": 443
+  },
+  {
+    "host": "prometheus.k8s.internal.egon.top",
+    "port": 443
+  },
+  {
+    "host": "pve.egon.top",
+    "port": 443
+  },
+  {
+    "host": "rabbit-prod.k8s.internal.egon.top",
+    "port": 443
+  },
+  {
+    "host": "rabbit-test.k8s.internal.egon.top",
+    "port": 443
+  },
+  {
+    "host": "rancher.egon.top",
+    "port": 443
+  },
+  {
+    "host": "redis.k8s.internal.egon.top",
+    "port": 443
+  },
+  {
+    "host": "s3.svc.internal.egon.top",
+    "port": 443
+  }
+]

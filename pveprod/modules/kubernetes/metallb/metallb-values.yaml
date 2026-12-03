@@ -1,0 +1,32 @@
+frrk8s:
+  enabled: false
+
+controller:
+  nodeSelector:
+    node-role.kubernetes.io/infra: ""
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+speaker:
+  frr:
+    enabled: false
+  tolerateMaster: false
+  memberlist:
+    enabled: true
+    mlBindPort: 7946
+  ignoreExcludeLB: false
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - {key: kubernetes.io/hostname, operator: In, values: [infra01, infra02]}
+              - {key: cnpl.io/metallb-probe-hold, operator: DoesNotExist}
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+crds:
+  enabled: true
+  validationFailurePolicy: Fail

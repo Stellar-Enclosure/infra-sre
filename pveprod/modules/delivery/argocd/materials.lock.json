@@ -1,0 +1,8 @@
+{
+  "chart": "oci://harbor.k8s.internal.egon.top/stage11-platform/charts/argo-cd@sha256:0ed28859468a255dfd127f40b8d12c660e984f83fa815bb7156c5d5b1f88b7f9",
+  "chartVersion": "10.19.1",
+  "packageSha256": "9494fdde732fbb916e9f9c9f0262286fe118836ef0d636fc4c7bc61dc1405bc3",
+  "argocd": "harbor.k8s.internal.egon.top/stage11-platform/argocd:v3.6.3@sha256:2d1a0b9389ad3a74283b2ac56bc5b3fb0803173512a2481970ca879844271ebd",
+  "redis": "harbor.k8s.internal.egon.top/stage11-platform/argocd-redis:8.6.4-alpine@sha256:c64af41b8fc06a2d9b8fde812dd781aa157bed6fcf8ae1656ad4e79f3f9fc9b1",
+  "edge": "harbor.k8s.internal.egon.top/stage11-platform/nginx-unprivileged:1.30.8-alpine@sha256:1e31c2253d7f0ff6f02ebc801a2c9d9b7dc5ecb8046816d59e25dc822e9cf0f7"
+}

@@ -1,0 +1,76 @@
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: stage12-prometheus
+  namespace: observability
+spec:
+  endpointSelector:
+    matchLabels:
+      observability.egon.top/component: prometheus
+  ingress:
+    - fromEndpoints:
+        - matchExpressions:
+            - key: observability.egon.top/component
+              operator: In
+              values: [alloy-cluster, tempo, grafana, ingest]
+      toPorts:
+        - ports: [{port: "9090", protocol: TCP}]
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: observability-node
+            k8s:observability.egon.top/component: alloy-node
+      toPorts:
+        - ports: [{port: "9090", protocol: TCP}]
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: argo-rollouts
+            app.kubernetes.io/component: rollouts-controller
+            k8s:io.cilium.k8s.policy.serviceaccount: argo-rollouts
+      toPorts:
+        - ports: [{port: "9090", protocol: TCP}]
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            observability.egon.top/component: alertmanager
+      toPorts:
+        - ports: [{port: "9093", protocol: TCP}]
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: stage12-alertmanager
+  namespace: observability
+spec:
+  endpointSelector:
+    matchLabels:
+      observability.egon.top/component: alertmanager
+  ingress:
+    - fromEndpoints:
+        - matchExpressions:
+            - key: observability.egon.top/component
+              operator: In
+              values: [alloy-cluster, prometheus, ingest]
+      toPorts:
+        - ports: [{port: "9093", protocol: TCP}]
+    - fromEndpoints:
+        - matchLabels:
+            observability.egon.top/component: self-heal
+            k8s:io.cilium.k8s.policy.serviceaccount: stage12-self-heal
+      toPorts:
+        - ports: [{port: "9093", protocol: TCP}]
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: stage12-kube-state-metrics
+  namespace: observability
+spec:
+  endpointSelector:
+    matchLabels:
+      observability.egon.top/component: kube-state-metrics
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            observability.egon.top/component: alloy-cluster
+      toPorts:
+        - ports: [{port: "8080", protocol: TCP}]

@@ -1,0 +1,90 @@
+nameOverride: argocd
+fullnameOverride: argocd
+global:
+  imagePullSecrets:
+    - name: harbor-stage11-argocd
+  logging:
+    format: json
+    level: info
+  nodeSelector:
+    kubernetes.io/os: linux
+    node-role.kubernetes.io/infra: ""
+  networkPolicy:
+    create: false
+configs:
+  cm:
+    url: https://argocd.k8s.internal.egon.top
+    application.resourceTrackingMethod: annotation
+    resource.customizations.ignoreDifferences.argoproj.io_Rollout: |
+      jqPathExpressions:
+        - '. | select(.metadata.namespace == "baseline-prod" and .metadata.name == "baseline-spa") | .spec.strategy.canary.dynamicStableScale | select(. == false)'
+    statusbadge.enabled: "false"
+    exec.enabled: "false"
+  params:
+    server.insecure: "false"
+    server.repo.server.strict.tls: "true"
+    controller.repo.server.strict.tls: "true"
+    reposerver.parallelism.limit: "2"
+  secret:
+    createSecret: false
+  tls:
+    create: false
+  rbac:
+    policy.default: role:access-denied
+controller:
+  resources:
+    requests: {cpu: 300m, memory: 384Mi}
+    limits: {cpu: "1", memory: 1Gi}
+server:
+  replicas: 2
+  clusterRoleRules:
+    enabled: true
+    rules:
+      - apiGroups: ["*"]
+        resources: ["*"]
+        verbs: [get]
+      - apiGroups: [""]
+        resources: [events]
+        verbs: [list]
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: 500m, memory: 512Mi}
+  pdb:
+    enabled: true
+    minAvailable: 1
+repoServer:
+  networkPolicy:
+    create: true
+  replicas: 2
+  automountServiceAccountToken: false
+  resources:
+    requests: {cpu: 150m, memory: 192Mi, ephemeral-storage: 256Mi}
+    limits: {cpu: 750m, memory: 768Mi, ephemeral-storage: 2Gi}
+  pdb:
+    enabled: true
+    minAvailable: 1
+dex:
+  enabled: false
+notifications:
+  enabled: false
+applicationSet:
+  replicas: 0
+  automountServiceAccountToken: false
+commitServer:
+  enabled: false
+redisSecretInit:
+  enabled: false
+redis:
+  networkPolicy:
+    create: true
+  existingSecret: argocd-redis
+  automountServiceAccountToken: false
+  tls:
+    enabled: true
+    secretName: argocd-redis-tls
+  containerSecurityContext:
+    runAsUser: 999
+    runAsGroup: 999
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 250m, memory: 256Mi}

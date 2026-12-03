@@ -1,0 +1,4 @@
+# name	upstream tag	linux/amd64 manifest digest
+velero	docker.io/velero/velero:v1.18.2	sha256:a77d493b80f622e0bed1b9a19fea40a48d427de24e82be3f64824528b1ab7ecb
+velero-plugin-for-aws	docker.io/velero/velero-plugin-for-aws:v1.14.4	sha256:7f4298192ac4482d233fe62dd56d0a807606687724e8c1a549886508e5e2c346
+python-cleanup	harbor.k8s.internal.egon.top/stage12-observability/python-webhook:3.14.10-slim-trixie	sha256:080b4f1282edb604b21e61dfca35d1d215ed6cd1c17de27ccfc34e6fadc4ee49

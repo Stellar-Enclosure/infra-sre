@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+readonly image=$1 bytes=$2
+[[ $image == /var/lib/cnpl-stage12-host-alloy/wal.ext4 && $bytes == 268435456 ]]
+exec 9>"${image%/*}/.wal-prepare.lock"
+flock 9
+
+if [[ -e $image || -L $image ]]; then
+    [[ ! -L $image && $(stat -c '%F:%a:%u:%s' "$image") == "regular file:600:0:$bytes" ]]
+    [[ $(blkid -p -o value -s TYPE "$image") == ext4 ]]
+    [[ $(blkid -p -o value -s LABEL "$image") == cnpl-alloy-wal ]]
+    exit
+fi
+free=$(df -B1 --output=avail "${image%/*}" | tail -1)
+(( free > bytes * 4 ))
+tmp=$(mktemp "${image%/*}/wal.XXXXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+fallocate -l "$bytes" "$tmp"
+mkfs.ext4 -q -m 0 -L cnpl-alloy-wal -F "$tmp"
+mv -T -- "$tmp" "$image"
+printf 'created cnpl-alloy-wal\n'

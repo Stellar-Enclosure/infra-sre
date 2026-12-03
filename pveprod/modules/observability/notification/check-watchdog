@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "$0")"
+[[ $(hostname -s) == admin && $(id -un) == ops ]]
+state="$HOME/.local/state/cnpl/pveprod-12"
+install -d -m 0700 "$state"
+systemctl is-active cnpl-stage12-watchdog.service >/dev/null
+
+readiness() {
+    local endpoint=https://alertmanager.k8s.internal.egon.top/metrics
+    curl -fsS --max-time 6 "$endpoint" | awk '
+      /^alertmanager_notifications_(failed_)?total\{/ && /receiver_name="watchdog"/ && /integration="webhook"/ {
+        if ($1 ~ /failed/) failed += $2; else total += $2
+      }
+      END { if (total-failed < 2) exit 1; print "Alertmanager confirmed heartbeats", total-failed }' || return
+    curl -fsS --max-time 5 http://127.0.0.1:9445/metrics | awk '
+      /^cnpl_watchdog_heartbeat_age_seconds / { if ($2 >= 80) exit 1; age=$2 }
+      /^cnpl_watchdog_probe_success\{/ { if ($NF == 1) ok++; else exit 1 }
+      END { if (ok != 7 || age == "") exit 1; print "Watchdog and 6 strict TLS probes healthy. Heartbeat age seconds", age }'
+}
+
+for i in $(seq 1 45); do
+    readiness >"$state/l5-watchdog-baseline.log" && break
+    sleep 4
+done
+readiness | tee "$state/l5-watchdog-baseline.log"
+
+started=$(date +%s)
+bash fault-window watchdog >"$state/l5-watchdog-window.log" 2>&1 &
+fault=$!
+trap 'kill "$fault" 2>/dev/null || true' EXIT
+incident() {
+    sudo -n journalctl -q --unit=cnpl-stage12-watchdog.service --since="@$started" \
+        --no-pager --output=short-iso | grep -F "Telegram notification accepted for Watchdog ($1)"
+}
+for i in $(seq 1 47); do
+    if incident 告警 >"$state/l5-watchdog-fire.log"; then
+        kill -0 "$fault"
+        cat "$state/l5-watchdog-fire.log"
+        break
+    fi
+    kill -0 "$fault"
+    sleep 5
+done
+[[ -s "$state/l5-watchdog-fire.log" ]]
+wait "$fault"
+cat "$state/l5-watchdog-window.log"
+for i in $(seq 1 38); do
+    if incident 恢复 >"$state/l5-watchdog-resolved.log"; then
+        cat "$state/l5-watchdog-resolved.log"
+        curl -fsS --max-time 5 http://127.0.0.1:9445/metrics | grep '^cnpl_watchdog_heartbeat_age_seconds '
+        exit 0
+    fi
+    sleep 4
+done
+exit 1

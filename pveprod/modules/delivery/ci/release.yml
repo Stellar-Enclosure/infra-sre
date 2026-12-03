@@ -1,0 +1,80 @@
+stages: [verify, build, publish]
+
+default:
+  tags: [stage11-release]
+
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_REF_PROTECTED == "true" && ($CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "master")'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_REF_PROTECTED == "false" && $CI_COMMIT_BRANCH == "feature/unprotected-test"'
+
+.release-branch:
+  rules:
+    - if: '$CI_COMMIT_REF_PROTECTED == "true" && ($CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "master")'
+
+.baseline-verify:
+  extends: .release-branch
+  stage: verify
+  before_script:
+    - export CNPL_CA_FILE="$CI_PROJECT_DIR/pveprod/ansible/files/pki/cnpl-lab-root-ca.crt"
+    - export CNPL_NEXUS_URL=https://nexus.svc.internal.egon.top CNPL_NEXUS_USERNAME=cnpl-reader
+
+prepare-release:
+  stage: build
+  rules:
+    - if: '$CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == "master"'
+  image: harbor.k8s.internal.egon.top/stage11-platform/ci-tools@sha256:fe48643204cfa318f29407562bc6aeea5b33342cb611c46b60d9f64b1955b3b4
+  needs: []
+  script:
+    - bash ci/prepare-release.sh
+  artifacts:
+    paths: [reuse-release.json]
+    expire_in: 1 day
+
+build-image:
+  extends: .release-branch
+  stage: build
+  image: harbor.k8s.internal.egon.top/stage11-platform/buildkit@sha256:ef70e34495a1730a7c8e20e98fedd9fab328efd6ecfb37365ac464aa0627eb58
+  needs:
+    - job: verify
+    - job: prepare-release
+      optional: true
+  script:
+    - sh ci/build-image.sh
+  artifacts:
+    paths: [release-input.json]
+    expire_in: 7 days
+
+publish-release:
+  extends: .release-branch
+  stage: publish
+  image: harbor.k8s.internal.egon.top/stage11-platform/ci-tools@sha256:fe48643204cfa318f29407562bc6aeea5b33342cb611c46b60d9f64b1955b3b4
+  needs: [build-image]
+  resource_group: gitops-$CI_COMMIT_BRANCH
+  script:
+    - bash ci/publish-release.sh
+  artifacts:
+    paths: [release.json]
+    expire_in: 30 days
+
+protected-variable-check:
+  stage: verify
+  rules:
+    - if: '$CI_COMMIT_REF_PROTECTED == "false" && $CI_COMMIT_BRANCH == "feature/unprotected-test"'
+  image: harbor.k8s.internal.egon.top/stage11-platform/ci-tools@sha256:fe48643204cfa318f29407562bc6aeea5b33342cb611c46b60d9f64b1955b3b4
+  tags: [stage11-unprotected-smoke]
+  timeout: 2m
+  variables:
+    GIT_STRATEGY: none
+  script:
+    - |
+      set -eu
+      test "$CI_COMMIT_REF_PROTECTED" = false
+      for name in HARBOR_USER HARBOR_PASSWORD CNPL_NEXUS_PASSWORD NEXUS_PASSWORD BASELINE_GITOPS_TOKEN; do
+        if printenv "$name" >/dev/null; then
+          printf 'Protected variable was made available: %s\n' "$name" >&2
+          exit 1
+        fi
+      done
+      test ! -e /var/run/secrets/kubernetes.io/serviceaccount/token
+      printf '%s\n' 'stage11: protected release variables absent'

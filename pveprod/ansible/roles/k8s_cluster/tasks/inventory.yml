@@ -1,0 +1,27 @@
+---
+- name: 断言未使用主机筛选或任务标签且十节点分组与登记一致
+  ansible.builtin.assert:
+    that:
+      - ansible_limit | default('') | length == 0
+      - (ansible_run_tags | list | sort) == ['all']
+      - ansible_skip_tags | length == 0
+      - groups['k8s_nodes'] | sort == (k8s_cluster_expected_hosts.keys() | reject('equalto', 'admin') | sort)
+      - k8s_cluster_expected_hosts.keys() | difference(ansible_play_hosts_all) | length == 0
+    fail_msg: 07-04 必须使用完整 pveprod inventory。请移除 --limit、--tags 和 --skip-tags。
+    quiet: true
+
+- name: 断言四组的成员顺序独立于 inventory 文件顺序
+  ansible.builtin.assert:
+    that: groups[item.key] | sort == item.value
+    fail_msg: "登记节点组 {{ item.key }} 与预期不一致。"
+    quiet: true
+  loop: "{{ k8s_cluster_expected_roles | dict2items }}"
+
+- name: 断言 inventory 的管理端和十节点地址与 VMID
+  ansible.builtin.assert:
+    that:
+      - hostvars[item.key].ansible_host == '172.22.92.' ~ (item.value | string)
+      - (hostvars[item.key].pve_vmid | int) == (915 if item.key == 'admin' else 900 + (item.value | int))
+    fail_msg: "{{ item.key }} 的地址或 VMID 与登记不一致。"
+    quiet: true
+  loop: "{{ k8s_cluster_expected_hosts | dict2items }}"

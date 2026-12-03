@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policy target="CONTINUE" priority="-100">
+  <short>CNPL 07-04 panel forwarding</short>
+  <description>Allow approved PVE and VPN sources after Cilium translates panel traffic to the Pod endpoint.</description>
+  <ingress-zone name="public"/>
+  <egress-zone name="ANY"/>
+  <rule family="ipv4">
+    <source address="172.22.92.1/32"/>
+    <destination address="10.244.0.0/16"/>
+    <port port="80" protocol="tcp"/>
+    <accept/>
+  </rule>
+  <rule family="ipv4">
+    <source address="172.22.92.1/32"/>
+    <destination address="10.244.0.0/16"/>
+    <port port="4466" protocol="tcp"/>
+    <accept/>
+  </rule>
+  <rule family="ipv4">
+    <source address="172.22.92.1/32"/>
+    <destination address="10.244.0.0/16"/>
+    <port port="8081" protocol="tcp"/>
+    <accept/>
+  </rule>
+  <rule family="ipv4">
+    <source address="10.77.21.0/24"/>
+    <destination address="10.244.3.0/24"/>
+    <port port="8443" protocol="tcp"/>
+    <accept/>
+  </rule>
+  <rule family="ipv4">
+    <source address="10.77.21.0/24"/>
+    <destination address="10.244.4.0/24"/>
+    <port port="8443" protocol="tcp"/>
+    <accept/>
+  </rule>
+</policy>

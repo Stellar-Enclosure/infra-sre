@@ -1,0 +1,83 @@
+---
+# PVE 生产部署路线全局默认变量（首次自举使用显式引导 DNS/NTP；内部服务验收后再切换对应变量）。
+ansible_user: ops
+ansible_ssh_private_key_file: /home/ops/.ssh/cnpl_pve9_deploy
+ansible_python_interpreter: /usr/bin/python3
+
+# --- base ---
+base_timezone: Asia/Shanghai
+base_packages:
+  - openssh-server
+  - openssh-clients
+  - sudo
+  - python3
+  - qemu-guest-agent
+  - chrony
+  - firewalld
+  - ca-certificates
+  - curl
+  - tar
+  - rsync
+  - rsyslog
+  - jq
+  - vim-enhanced
+  - bash-completion
+  - bind-utils
+  - iputils
+base_services:
+  - sshd
+  - qemu-guest-agent
+  - chronyd
+  - firewalld
+  - rsyslog
+
+base_journald_storage: persistent
+base_journald_system_max_use: 512M
+base_journald_system_keep_free: 1G
+base_journald_max_retention: 14day
+
+# 初始 root 口令仅在传入非空哈希且尚未设置（或显式强制）时写入，日常重跑不轮换口令。
+cnpl_root_password_hash: ""
+cnpl_force_root_password: false
+
+# --- dns_client（内网 DNS 172.22.92.11 已验收；dns_servers 组在 host_vars/dns.yml 保留上游解析） ---
+dns_client_servers:
+  - 172.22.92.11
+dns_client_search:
+  - svc.internal.egon.top
+  - mgmt.internal.egon.top
+  - k8s.internal.egon.top
+  - internal.egon.top
+dns_client_ignore_ipv6_auto_dns: true
+dns_client_verify_domains:
+  - gitlab.svc.internal.egon.top
+  - admin.mgmt.internal.egon.top
+  - download.rockylinux.org
+
+# --- ntp_client（内网 NTP 172.22.92.11 已验收；ntp_servers 组由 ntp_server 管理） ---
+ntp_client_sources:
+  - type: server
+    address: 172.22.92.11
+    options: iburst
+
+# --- host_firewall（普通 VM 只允许 admin 跳板 SSH；各服务/节点 role 通过 role_* 变量合并规则） ---
+host_firewall_zone: public
+host_firewall_ssh_ipset_name: cnpl-ssh-mgmt
+host_firewall_ssh_rich_rule: >-
+  rule family="ipv4" source ipset="{{ host_firewall_ssh_ipset_name }}" port port="22" protocol="tcp" accept
+host_firewall_ssh_sources:
+  - 172.22.92.15/32
+host_firewall_removed_services:
+  - cockpit
+  - dhcpv6-client
+  - ssh
+host_firewall_services: []
+host_firewall_ports: []
+host_firewall_rich_rules: []
+host_firewall_role_services: []
+host_firewall_role_ports: []
+host_firewall_role_rich_rules: []
+host_firewall_extra_ipsets: {}
+
+# --- repo_client（Nexus DNF/RPM 私服已部署，默认开启供受管主机消费） ---
+repo_client_enabled: true

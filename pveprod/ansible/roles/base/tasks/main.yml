@@ -1,0 +1,150 @@
+---
+- name: 核对 Cloud-Init 已完成且符合健康策略（不重置身份与 Cloud-Init 状态）
+  ansible.builtin.script: "{{ role_path }}/../../scripts/check-cloudinit.py"
+  args:
+    executable: python3
+  changed_when: false
+  check_mode: false
+
+- name: 核对静态主机名、machine-id 与 SSH 主机密钥存在
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /etc/machine-id
+    - /etc/ssh/ssh_host_ed25519_key.pub
+  register: base_identity_files
+
+- name: 断言静态主机名与身份文件一致
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['hostname'] == inventory_hostname
+      - base_identity_files.results | map(attribute='stat.exists') | list is all
+      - (base_identity_files.results[0].stat.size | int) > 0
+    fail_msg: "主机身份核对失败：hostname={{ ansible_facts['hostname'] }} expected={{ inventory_hostname }}"
+    quiet: true
+
+- name: 安装公共基础软件包
+  ansible.builtin.dnf:
+    name: "{{ base_packages }}"
+    state: present
+
+- name: 配置 ops 用户 sudo 策略
+  ansible.builtin.template:
+    src: sudoers-ops.j2
+    dest: /etc/sudoers.d/10-cnpl-ops
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -cf %s
+
+- name: 检查现有 SSH 基线配置以便校验失败时恢复
+  ansible.builtin.stat:
+    path: /etc/ssh/sshd_config.d/45-cnpl-base.conf
+  register: base_sshd_prev_stat
+
+- name: 安全更新并校验 SSH 通用安全策略（整机校验失败时恢复上一有效配置）
+  block:
+    - name: 读取更新前有效的 SSH 基线配置
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config.d/45-cnpl-base.conf
+      register: base_sshd_prev_content
+      when: base_sshd_prev_stat.stat.exists
+
+    - name: 配置 SSH 通用安全策略（保留公钥登录，禁止口令与 root SSH 登录）
+      ansible.builtin.template:
+        src: sshd-base.conf.j2
+        dest: /etc/ssh/sshd_config.d/45-cnpl-base.conf
+        owner: root
+        group: root
+        mode: "0600"
+        validate: sshd -t -f %s
+      notify:
+        - 校验整机 sshd 配置
+        - 重载 sshd 服务
+
+    - name: 刷新 SSH 校验与重载处理器（有变更时按顺序执行校验并重载）
+      ansible.builtin.meta: flush_handlers
+  rescue:
+    - name: 整机 sshd 校验失败，恢复上一个有效配置文件
+      ansible.builtin.copy:
+        content: "{{ base_sshd_prev_content.content | b64decode }}"
+        dest: /etc/ssh/sshd_config.d/45-cnpl-base.conf
+        owner: root
+        group: root
+        mode: "0600"
+      when:
+        - base_sshd_prev_stat.stat.exists
+        - base_sshd_prev_content is defined
+        - base_sshd_prev_content.content is defined
+
+    - name: 整机 sshd 校验失败，清理首次写入的无效配置文件
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/45-cnpl-base.conf
+        state: absent
+      when: not base_sshd_prev_stat.stat.exists
+
+    - name: 验证恢复后的整机 sshd 配置有效
+      ansible.builtin.command: sshd -t
+      changed_when: false
+
+    - name: 终止任务并报告整机 sshd 校验失败（已恢复上一有效配置）
+      ansible.builtin.fail:
+        msg: "整机 sshd -t 校验失败，未重载 sshd，已恢复 /etc/ssh/sshd_config.d/45-cnpl-base.conf 至上一有效版本。"
+
+- name: 确保 SELinux 处于 Enforcing（targeted）
+  ansible.posix.selinux:
+    policy: targeted
+    state: enforcing
+
+- name: 读取当前系统时区
+  ansible.builtin.command: timedatectl show -p Timezone --value
+  register: base_current_timezone
+  changed_when: false
+  check_mode: false
+
+- name: 设置系统时区
+  ansible.builtin.command: "timedatectl set-timezone {{ base_timezone }}"
+  when: base_current_timezone.stdout | trim != base_timezone
+
+- name: 创建 journald Drop-in 目录
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: 配置 journald 持久化与容量上限
+  ansible.builtin.template:
+    src: journald-cnpl.conf.j2
+    dest: /etc/systemd/journald.conf.d/90-cnpl.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: 重启 systemd-journald
+
+- name: 确保公共基础服务开机启动并运行
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop: "{{ base_services }}"
+
+- name: 检查 root 账号当前口令状态
+  ansible.builtin.command: passwd -S root
+  register: base_root_passwd_status
+  changed_when: false
+  check_mode: false
+  no_log: true
+  when: cnpl_root_password_hash | default('') | length > 0
+
+- name: 按受控输入设置初始 root 口令（日常重跑不轮换）
+  ansible.builtin.user:
+    name: root
+    password: "{{ cnpl_root_password_hash }}"
+    update_password: always
+  no_log: true
+  diff: false
+  when:
+    - cnpl_root_password_hash | default('') | length > 0
+    - (base_root_passwd_status.stdout.split()[1] not in ['P', 'PS']) or (cnpl_force_root_password | bool)

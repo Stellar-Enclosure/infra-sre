@@ -1,0 +1,8 @@
+[Unit]
+Description=Stage 12 Alloy 256 MiB WAL filesystem
+
+[Mount]
+What={{ alloy_host_wal_image }}
+Where={{ alloy_host_wal_path }}
+Type=ext4
+Options=loop,nosuid,nodev,noexec,noatime

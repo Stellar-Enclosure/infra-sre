@@ -1,0 +1,10 @@
+[Unit]
+Description=Collect BIND and chrony metrics every thirty seconds
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

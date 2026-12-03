@@ -1,0 +1,20 @@
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: stage12-node-problem-detector
+  namespace: observability-node
+spec:
+  endpointSelector:
+    matchLabels:
+      observability.egon.top/component: node-problem-detector
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: observability
+            k8s:observability.egon.top/component: alloy-cluster
+      toPorts:
+        - ports: [{port: "20257", protocol: TCP}]
+  egress:
+    - toEntities: [kube-apiserver]
+      toPorts:
+        - ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]

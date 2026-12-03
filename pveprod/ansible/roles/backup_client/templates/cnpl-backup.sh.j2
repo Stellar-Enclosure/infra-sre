@@ -1,0 +1,30 @@
+#!/bin/bash
+# 由 Ansible backup_client 角色管理，请勿手工修改。
+set -euo pipefail
+set -a
+. /etc/restic/env
+set +a
+
+post() {
+  :
+{% for line in (job.post | default('')).splitlines() %}
+{% if line | trim | length > 0 %}
+  {{ line }}
+{% endif %}
+{% endfor %}
+}
+trap post EXIT
+
+{% for line in (job.pre | default('')).splitlines() %}
+{% if line | trim | length > 0 %}
+{{ line }}
+{% endif %}
+{% endfor %}
+
+/usr/local/bin/restic --retry-lock 30m backup --host {{ job.host }} --tag {{ inventory_hostname }} \
+{% for e in job.excludes | default([]) %}
+  --exclude {{ e }} \
+{% endfor %}
+  {{ job.paths | join(' ') }}
+
+/usr/local/bin/restic --retry-lock 30m forget --host {{ job.host }} {{ backup_keep }}

@@ -1,0 +1,15 @@
+---
+# ceph-host.yml: 步骤 07-03 存储主机前置准备（Nexus Ceph 仓库、Podman/cephadm 与防火墙放行）。
+- name: 准备三台 storage 主机 Ceph 运行时与防火墙前置
+  hosts: ceph_hosts
+  gather_facts: true
+  become: true
+  roles:
+    - role: repo_client
+      tags: [repo_client]
+    - role: registry_client
+      tags: [registry_client]
+    - role: ceph_host
+      tags: [ceph_host]
+    - role: host_firewall
+      tags: [host_firewall]

@@ -1,0 +1,114 @@
+---
+- name: Prepare the exact Stage 12 host inventory from admin
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Check the registered execution host
+      ansible.builtin.command: hostname -s
+      register: alloy_controller
+      changed_when: false
+
+    - name: Check the Stage 12 host allowlist and execution gate
+      ansible.builtin.assert:
+        that:
+          - alloy_controller.stdout == 'admin'
+          - lookup('ansible.builtin.env', 'USER') == 'ops'
+          - alloy_host_apply | default(false) | bool
+          - groups['foundation_hosts'] | sort == ['admin', 'dns', 'gitlab', 'harbor', 'nexus']
+
+    - name: Check approval-bound PVE SSH host-key artifact
+      ansible.builtin.stat:
+        path: "{{ alloy_host_pve_known_hosts | mandatory }}"
+        follow: false
+      register: alloy_host_keys
+
+    - name: Require PVE authentication without persisting a new identity
+      ansible.builtin.assert:
+        that:
+          - alloy_host_keys.stat.isreg | default(false)
+          - alloy_host_keys.stat.mode == '0600'
+          - alloy_host_keys.stat.pw_name == 'ops'
+          - lookup('ansible.builtin.env', 'SSH_AUTH_SOCK') | length > 0
+
+    - name: Register the PVE host for this play only
+      ansible.builtin.add_host:
+        name: prodpve92
+        groups: stage12_pve_host
+        ansible_host: 172.22.92.1
+        ansible_user: root
+        ansible_python_interpreter: /usr/bin/python3
+        ansible_ssh_common_args: >-
+          -o StrictHostKeyChecking=yes -o UserKnownHostsFile={{ alloy_host_pve_known_hosts }}
+          -o HostKeyAlias=125.94.244.47 -o BatchMode=yes -o ForwardAgent=no
+
+- name: Apply Stage 12 Alloy to the six registered hosts
+  hosts: foundation_hosts:stage12_pve_host
+  gather_facts: true
+  become: true
+  strategy: linear
+  any_errors_fatal: true
+  vars:
+    ansible_connection: "{{ 'local' if inventory_hostname == 'admin' else 'ssh' }}"
+    alloy_host_ingest_auth_file: "{{ lookup('ansible.builtin.env', 'HOME') }}/.cnpl-secrets/stage12-lgt/ingest-auth.json"
+    alloy_host_registry_auth_file: "{{ lookup('ansible.builtin.env', 'HOME') }}/.cnpl-secrets/stage12-harbor-robots.json"
+    alloy_host_nexus_auth_file: "{{ lookup('ansible.builtin.env', 'HOME') }}/.cnpl-secrets/stage12-nexus-metrics.json"
+  pre_tasks:
+    - name: Check owner-only controller credential files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop:
+        - "{{ alloy_host_ingest_auth_file }}"
+        - "{{ alloy_host_registry_auth_file }}"
+      register: alloy_host_secret_inputs
+      delegate_to: localhost
+      vars:
+        ansible_connection: local
+      run_once: true
+      become: false
+
+    - name: Verify credential files before parsing
+      ansible.builtin.assert:
+        that:
+          - item.stat.isreg | default(false)
+          - item.stat.mode == '0600'
+          - item.stat.pw_name == 'ops'
+      loop: "{{ alloy_host_secret_inputs.results }}"
+      run_once: true
+      no_log: true
+
+    - name: Obtain the registered host's ingest identity
+      ansible.builtin.set_fact:
+        alloy_host_ingest_credential: >-
+          {{ (lookup('ansible.builtin.file', alloy_host_ingest_auth_file) | from_json)[inventory_hostname] }}
+      no_log: true
+
+    - name: Validate the dedicated Nexus monitoring credential if provisioned
+      ansible.builtin.stat:
+        path: "{{ alloy_host_nexus_auth_file }}"
+        follow: false
+      delegate_to: localhost
+      vars:
+        ansible_connection: local
+      become: false
+      register: alloy_host_nexus_secret
+      when: inventory_hostname == 'nexus'
+
+    - name: Load only the dedicated Nexus monitoring identity
+      when: inventory_hostname == 'nexus' and alloy_host_nexus_secret.stat.exists
+      no_log: true
+      block:
+        - name: Require private Nexus credential metadata
+          ansible.builtin.assert:
+            that:
+              - alloy_host_nexus_secret.stat.isreg
+              - alloy_host_nexus_secret.stat.mode == '0600'
+              - alloy_host_nexus_secret.stat.pw_name == 'ops'
+
+        - name: Resolve the monitored Nexus account for this host only
+          ansible.builtin.set_fact:
+            alloy_host_nexus_monitor: "{{ lookup('ansible.builtin.file', alloy_host_nexus_auth_file) | from_json }}"
+
+  roles:
+    - role: alloy_host

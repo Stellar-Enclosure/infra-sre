@@ -1,0 +1,14 @@
+# name	source (relative to Harbor)	linux/amd64 manifest digest
+argocd	proxy-quay/argoproj/argocd:v3.6.3	sha256:2d1a0b9389ad3a74283b2ac56bc5b3fb0803173512a2481970ca879844271ebd
+argocd-redis	proxy-ecr/docker/library/redis:8.6.4-alpine	sha256:c64af41b8fc06a2d9b8fde812dd781aa157bed6fcf8ae1656ad4e79f3f9fc9b1
+argo-rollouts	proxy-quay/argoproj/argo-rollouts:v1.10.2	sha256:68d033e796cbd685f70b0d2e4b638b0b987d451012ef921a6532c316f4321307
+rollouts-gatewayapi	proxy-ghcr/argoproj-labs/rollouts-plugin-trafficrouter-gatewayapi:v0.18.0	sha256:fe5617d79672ba4b899d2973bad6623ff5be0273aa780afd5a2574a728162f2c
+kubectl-argo-rollouts	proxy-quay/argoproj/kubectl-argo-rollouts:v1.10.2	sha256:55da974e37ffcb4193b298e71722a5f5acedc0a93667f1572c94fb0af7713390
+gitlab-runner	proxy-dockerhub/gitlab/gitlab-runner:alpine-v19.5.4	sha256:9aa722e7f6d40f79931ba3c3e957fce3e636a941ebba4d4ea54cf44851b0a83e
+gitlab-runner-helper	proxy-dockerhub/gitlab/gitlab-runner-helper:x86_64-v19.5.4	sha256:ca37de4a5dbefa3d7972d6727d84a53807b73bc03da32562728807c09f85d48c
+buildkit	proxy-dockerhub/moby/buildkit:v0.35.0-rootless	sha256:ef70e34495a1730a7c8e20e98fedd9fab328efd6ecfb37365ac464aa0627eb58
+nginx-unprivileged	proxy-ghcr/nginx/nginx-unprivileged:1.30.8-alpine	sha256:1e31c2253d7f0ff6f02ebc801a2c9d9b7dc5ecb8046816d59e25dc822e9cf0f7
+ci-tools	proxy-dockerhub/dtzar/helm-kubectl:4.2.2	sha256:fe48643204cfa318f29407562bc6aeea5b33342cb611c46b60d9f64b1955b3b4
+maven	proxy-dockerhub/library/maven:3.9.15-eclipse-temurin-25-noble	sha256:f7a001464b6701e5f9f3ec790d80ee7ed9fb19cefe7f71fd9b4180d711ce9f94
+temurin-jre	proxy-dockerhub/library/eclipse-temurin:25-jre-noble	sha256:334f294a3edd3fc7c2a7b12ed0f4b3f43c2e9bd39de2867996b4ae6a652721bf
+node	proxy-dockerhub/library/node:24.17.0-bookworm	sha256:acaf2d5ed8d725de4e228d0006c1f72a79df17bd332a2d83d9ba173e703be04d

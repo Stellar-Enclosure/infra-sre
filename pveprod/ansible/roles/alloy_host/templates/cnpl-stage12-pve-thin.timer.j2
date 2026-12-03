@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh PVE read-only local-lvm thin-pool usage
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=30s
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target

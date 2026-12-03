@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "$0")"
+export KUBECONFIG="$HOME/.kube/pveprod-07-04.conf"
+export PATH="$HOME/.local/bin:$PATH"
+[[ $(hostname -s) == admin && $(id -un) == ops ]]
+[[ $(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]]
+[[ $(kubectl get namespace observability-node -o jsonpath='{.metadata.labels.app\.kubernetes\.io/part-of}') == pveprod-stage12-node ]]
+[[ ${1:-} == check || ${1:-} == apply ]]
+registry=harbor.k8s.internal.egon.top
+ca="$HOME/.cnpl-pki/root/ca.crt"
+robots="$HOME/.cnpl-secrets/stage12-harbor-robots.json"
+chart=node-problem-detector
+IFS=$'\t' read -r _ version _ archive_sha digest < <(awk -F '\t' '$1 == "node-problem-detector"' ../artifacts/charts.tsv)
+IFS=$'\t' read -r _ _ image_digest < <(awk -F '\t' '$1 == "node-problem-detector"' ../artifacts/images.tsv)
+[[ $archive_sha =~ ^[0-9a-f]{64}$ && $digest =~ ^sha256:[0-9a-f]{64}$ && $image_digest =~ ^sha256:[0-9a-f]{64}$ ]]
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+export HELM_REGISTRY_CONFIG="$scratch/registry.json"
+jq -er '.read.secret' "$robots" | helm registry login "$registry" \
+    --username "$(jq -er '.read.name' "$robots")" --password-stdin --ca-file "$ca" >/dev/null
+helm pull "oci://$registry/stage12-observability/charts/$chart@$digest" --destination "$scratch" --ca-file "$ca"
+archives=("$scratch"/*.tgz)
+[[ ${#archives[@]} == 1 && -f ${archives[0]} ]]
+archive="${archives[0]}"
+printf '%s  %s\n' "$archive_sha" "$archive" | sha256sum -c -
+helm show chart "$archive" | grep -qx "version: $version"
+helm lint "$archive" -f node-problem-detector.yaml
+helm template "$chart" "$archive" --namespace observability-node -f node-problem-detector.yaml >"$scratch/rendered.yaml"
+python3 - "$scratch/rendered.yaml" "$registry/stage12-observability/$chart@$image_digest" >"$scratch/final.yaml" <<'PY'
+import hashlib
+import json
+import sys
+import yaml
+
+source, expected = sys.argv[1:]
+with open(source) as f:
+    docs = list(yaml.safe_load_all(f))
+ds, = [obj for obj in docs if obj and obj["kind"] == "DaemonSet"]
+config, = [obj for obj in docs if obj and obj["kind"] == "ConfigMap"]
+annotations = ds["spec"]["template"]["metadata"].setdefault("annotations", {})
+annotations["observability.egon.top/monitor-rules-sha256"] = hashlib.sha256(
+    json.dumps(config["data"], sort_keys=True).encode()).hexdigest()
+spec = ds["spec"]["template"]["spec"]
+assert [c["image"] for c in spec["containers"]] == [expected]
+spec["securityContext"] = {
+    "runAsNonRoot": True, "runAsUser": 65532, "runAsGroup": 65532,
+    "supplementalGroups": [190], "supplementalGroupsPolicy": "Strict",
+    "seccompProfile": {"type": "RuntimeDefault"},
+    "seLinuxOptions": {"type": "cnpl_stage12_node_agent.process"},
+}
+for volume in spec["volumes"]:
+    if volume["name"] == "log":
+        volume["hostPath"]["type"] = "Directory"
+yaml.safe_dump_all((d for d in docs if d), sys.stdout, sort_keys=False)
+PY
+kube() { kubectl --request-timeout=20s "$@"; }
+apply() { kube apply --server-side --field-manager=cnpl-stage12-npd "$@"; }
+apply --dry-run=server -f npd-network.yaml -f "$scratch/final.yaml" -o name
+[[ $1 == apply ]] || exit 0
+apply -f npd-network.yaml -f "$scratch/final.yaml" -o name
+kube -n observability-node rollout status daemonset/node-problem-detector --timeout=180s
+kube -n observability-node get daemonset/node-problem-detector

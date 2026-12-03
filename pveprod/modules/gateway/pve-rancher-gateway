@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""Switch ProdPVE92 Rancher HTTPS to the Cilium Gateway and retain rollback."""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import tempfile
+import time
+from uuid import uuid4
+
+SITE = Path("/etc/nginx/sites-available/cnpl-07-04-https")
+ENABLED = Path("/etc/nginx/sites-enabled/cnpl-07-04-https")
+STATE = Path("/var/lib/cnpl-09-rancher-gateway")
+LOG = Path("/var/log/nginx/cnpl-07-04-access.log")
+CA = Path("/etc/nginx/tls/cnpl-07-04/ca.crt")
+HOST = "rancher.egon.top"
+VIP = "172.22.92.201"
+MARKER = "# cnpl-09 Rancher through Cilium Gateway"
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def run(*args):
+    return subprocess.run([str(arg) for arg in args], check=True, capture_output=True, text=True).stdout
+
+
+def target():
+    require(os.geteuid() == 0 and socket.gethostname().lower().split(".")[0] == "prodpve92",
+            "Run as root on ProdPVE92")
+    require("172.22.92.1/24" in run("ip", "-4", "-o", "addr", "show", "dev", "vmbr1"),
+            "Unexpected vmbr1 address")
+    require(SITE.is_file() and not SITE.is_symlink() and SITE.stat().st_uid == 0,
+            "Expected a root-owned regular site file")
+    require(ENABLED.is_symlink() and ENABLED.resolve() == SITE,
+            "Unexpected enabled site link")
+    run("systemctl", "is-active", "--quiet", "nginx")
+    run("nginx", "-t")
+
+
+def blocks(source):
+    """Locate top-level server/upstream blocks without interpreting quoted braces."""
+    result = []
+    for match in re.finditer(r"(?m)^(server|upstream\s+[A-Za-z0-9_]+)\s*\{", source):
+        depth = 0
+        quote = None
+        escaped = False
+        comment = False
+        for index in range(source.index("{", match.start()), len(source)):
+            char = source[index]
+            if comment:
+                comment = char != "\n"
+                continue
+            if escaped:
+                escaped = False
+                continue
+            if char == "\\":
+                escaped = True
+                continue
+            if quote:
+                if char == quote:
+                    quote = None
+                continue
+            if char in ("'", '"'):
+                quote = char
+            elif char == "#":
+                comment = True
+            elif char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    result.append((match.start(), index + 1, match.group(1)))
+                    break
+        else:
+            raise ValueError("Unbalanced Nginx block")
+    return result
+
+
+def rancher_block(source):
+    matches = [(start, end) for start, end, kind in blocks(source)
+               if kind == "server" and re.search(r"\bserver_name\s+rancher\.egon\.top\s*;", source[start:end])]
+    require(len(matches) == 1, "Expected exactly one Rancher virtual host")
+    return matches[0]
+
+
+def render(source, retire):
+    start, end = rancher_block(source)
+    rancher = source[start:end]
+    expected = "location / { proxy_pass http://cnpl0704_rancher; }"
+    desired = f"location / {{ proxy_pass https://{VIP}:443; }}"
+    if MARKER not in source:
+        require(rancher.count(expected) == 1, "Unexpected current Rancher upstream")
+        require(rancher.count("    proxy_bind 172.22.92.1;") == 1, "Unexpected Rancher source binding")
+        rancher = rancher.replace(expected, desired)
+        rancher = rancher.replace("    proxy_bind 172.22.92.1;", "\n".join((
+            "    proxy_bind 172.22.92.1;",
+            f"    {MARKER}",
+            "    proxy_ssl_server_name on;",
+            f"    proxy_ssl_name {HOST};",
+            f"    proxy_ssl_trusted_certificate {CA};",
+            "    proxy_ssl_verify on;",
+            "    proxy_ssl_verify_depth 3;",
+        )))
+    require(desired in rancher and "proxy_ssl_verify on;" in rancher,
+            "Gateway-managed Rancher configuration differs")
+    sni_check = f"    if ($ssl_server_name != {HOST}) {{ return 421; }}"
+    require(rancher.count(sni_check) == 1, "Expected the Rancher SNI guard")
+    host_check = f"    if ($host != {HOST}) {{ return 421; }}"
+    if host_check not in rancher:
+        rancher = rancher.replace(sni_check, sni_check + "\n" + host_check)
+    clean_headers = ("X-Envoy-External-Address", "X-Forwarded-User", "X-Forwarded-Group",
+                     "X-Forwarded-Email", "X-Forwarded-Id-Token", "X-Forwarded-Client-Cert")
+    header_anchor = '    proxy_set_header Forwarded "";'
+    require(rancher.count(header_anchor) == 1, "Expected the Rancher forwarding-header guard")
+    missing = [f'    proxy_set_header {name} "";' for name in clean_headers
+               if f'    proxy_set_header {name} "";' not in rancher]
+    if missing:
+        rancher = rancher.replace(header_anchor, header_anchor + "\n" + "\n".join(missing))
+    source = source[:start] + rancher + source[end:]
+    if retire:
+        removals = [(start, end) for start, end, kind in blocks(source)
+                    if kind in {"upstream cnpl0704_headlamp", "upstream cnpl0704_hubble_ui", "upstream cnpl0704_rancher"}
+                    or (kind == "server" and re.search(r"\bserver_name\s+console\.k8s\.internal\.egon\.top\s*;", source[start:end]))]
+        for start, end in reversed(removals):
+            source = source[:start] + source[end:]
+        require("proxy_pass http://cnpl0704_" not in source, "A legacy NodePort upstream is still referenced")
+    return source
+
+
+def request(address, path, status, content=None):
+    output = run("curl", "--noproxy", "*", "--interface", "172.22.92.1",
+                 "--cacert", CA, "--resolve", f"{HOST}:443:{address}", "--connect-timeout", "3",
+                 "--max-time", "12", "--silent", "--show-error", "--write-out", "\n%{http_code}",
+                 f"https://{HOST}{path}")
+    body, _, actual = output.rpartition("\n")
+    require(actual == str(status), f"{address}{path} returned HTTP {actual}, expected {status}")
+    if content is not None:
+        require(body == content, f"Unexpected {address}{path} response body")
+
+
+def verify(retired=False):
+    source = SITE.read_text()
+    require(MARKER in source, "Rancher has not been switched to the Gateway")
+    offset = LOG.stat().st_size
+    for address in ("172.22.92.1", "125.94.244.47"):
+        request(address, "/ping", 200, "pong")
+        request(address, "/v3/connect", 401)
+        mismatch = run("curl", "--noproxy", "*", "--interface", "172.22.92.1", "--cacert", CA,
+                       "--resolve", f"{HOST}:443:{address}", "--connect-timeout", "3", "--max-time", "8",
+                       "--silent", "--show-error", "--header", "Host: dashboard.k8s.internal.egon.top",
+                       "-o", "/dev/null", "-w", "%{http_code}", f"https://{HOST}/ping")
+        require(mismatch.strip() == "421", f"{address} accepted mismatched Rancher Host and SNI")
+    with LOG.open() as stream:
+        stream.seek(offset)
+        lines = stream.read().splitlines()
+    for address in ("172.22.92.1", "125.94.244.47"):
+        require(any(f" {address} {HOST} GET /ping 200 {VIP}:443 200" in line for line in lines),
+                f"Access log did not confirm {address} -> Gateway {VIP}:443")
+    if retired:
+        require(not any(kind == "server" and "server_name console.k8s.internal.egon.top;" in source[start:end]
+                        for start, end, kind in blocks(source)), "Legacy Console virtual host remains")
+        # The default virtual host may reject SNI at TLS or return an unrelated
+        # HTTP status. Its body must contain no old panel content.
+        aliases = (("console.k8s.internal.egon.top", "/dashboard/"),
+                   ("dashboard.k8s.internal.egon.top", "/dashboard/"),
+                   ("hubble.k8s.internal.egon.top", "/hubble/"))
+        for hostname, path in aliases:
+            for headers in ((), ("--header", f"Host: {HOST}")):
+                result = subprocess.run([
+                    "curl", "--noproxy", "*", "--interface", "172.22.92.1", "--insecure", "--silent",
+                    "--connect-timeout", "3", "--max-time", "8", "--resolve",
+                    f"{hostname}:443:125.94.244.47", *headers,
+                    "-o", "/dev/null", "-w", "%{http_code}", f"https://{hostname}{path}",
+                ], capture_output=True, text=True)
+                require(result.stdout.strip() not in ("200", "301", "302", "307", "308"),
+                        f"Unexpected public response for private panel {hostname}")
+    print(f"PVE private and public Rancher paths use {VIP}:443 with verified TLS")
+
+
+def install(source):
+    mode = SITE.stat().st_mode & 0o777
+    pending = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=SITE.parent, prefix=".cnpl-09-", delete=False) as stream:
+            pending = Path(stream.name)
+            stream.write(source)
+        os.chmod(pending, mode)
+        os.replace(pending, SITE)
+    finally:
+        if pending:
+            pending.unlink(missing_ok=True)
+
+
+def change(retire):
+    previous = SITE.read_text()
+    updated = render(previous, retire)
+    if previous == updated:
+        verify(retire)
+        return
+    request(VIP, "/ping", 200, "pong")
+    backup = STATE / (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + uuid4().hex[:8])
+    backup.mkdir(mode=0o700)
+    (backup / "site.before").write_text(previous)
+    (backup / "record.json").write_text(json.dumps({
+        "operation": "retire-console" if retire else "apply",
+        "beforeSha256": hashlib.sha256(previous.encode()).hexdigest(),
+        "afterSha256": hashlib.sha256(updated.encode()).hexdigest(),
+    }, indent=2) + "\n")
+    try:
+        install(updated)
+        run("nginx", "-t")
+        run("systemctl", "reload", "nginx")
+        for attempt in range(6):
+            try:
+                verify(retire)
+                print(f"Rollback directory: {backup}")
+                return
+            except (ValueError, subprocess.CalledProcessError):
+                if attempt == 5:
+                    raise
+                time.sleep(1)
+    except BaseException:
+        install(previous)
+        run("nginx", "-t")
+        run("systemctl", "reload", "nginx")
+        raise
+
+
+def rollback(directory):
+    backup = Path(directory)
+    require(not backup.is_symlink() and backup.resolve().parent == STATE,
+            "Rollback must name a direct child of the stage 09 backup directory")
+    require(backup.stat().st_uid == 0 and backup.stat().st_mode & 0o077 == 0,
+            "Rollback directory must belong to root with mode 0700")
+    record = json.loads((backup / "record.json").read_text())
+    current = SITE.read_text()
+    previous = (backup / "site.before").read_text()
+    require(hashlib.sha256(previous.encode()).hexdigest() == record["beforeSha256"], "Rollback source checksum differs")
+    require(hashlib.sha256(current.encode()).hexdigest() in (record["beforeSha256"], record["afterSha256"]),
+            "Current site has unrelated edits. Review it before rollback")
+    try:
+        install(previous)
+        run("nginx", "-t")
+        run("systemctl", "reload", "nginx")
+        for address in ("172.22.92.1", "125.94.244.47"):
+            request(address, "/ping", 200, "pong")
+    except BaseException:
+        install(current)
+        run("nginx", "-t")
+        run("systemctl", "reload", "nginx")
+        raise
+    print(f"Restored {backup}")
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("apply", "retire-console", "verify", "rollback"))
+    parser.add_argument("backup", nargs="?")
+    args = parser.parse_args()
+    require((args.action == "rollback") == bool(args.backup), "Only rollback accepts a backup directory")
+    target()
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    require(not STATE.is_symlink() and STATE.stat().st_uid == 0 and STATE.stat().st_mode & 0o077 == 0,
+            "Unexpected stage 09 state directory")
+    with (STATE / "operation.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.action == "verify":
+            verify()
+        elif args.action == "rollback":
+            rollback(args.backup)
+        else:
+            change(args.action == "retire-console")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        if isinstance(error, subprocess.CalledProcessError):
+            raise SystemExit(error.stderr.strip() or str(error))
+        raise SystemExit(str(error))

@@ -1,0 +1,42 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: baseline-java-migrate
+  annotations:
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 120
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: baseline-java
+        app.kubernetes.io/component: migration
+        access.platform-data.egon.top/{{ .Values.pgInstance }}: "true"
+    spec:
+      {{- include "baseline-java.pod-base" . | nindent 6 }}
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: flyway
+          {{- include "baseline-java.container-base" . | nindent 10 }}
+          args: ["--migrate"]
+          env:
+            - name: JAVA_TOOL_OPTIONS
+              value: "-XX:MaxRAMPercentage=50 -XX:ActiveProcessorCount=2"
+            - name: PG_RW_HOST
+              value: {{ printf "%s-rw.%s.svc.cluster.local" .Values.pgInstance .Values.dataNamespace | quote }}
+            - name: BASELINE_FAIL_MIGRATION
+              value: {{ .Values.migration.fail | toString | quote }}
+            {{- include "baseline-java.credentials" (dict "prefix" "PG" "secret" (printf "%s-migrate-auth" .Values.pgInstance)) | nindent 12 }}
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+              ephemeral-storage: 16Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+              ephemeral-storage: 64Mi

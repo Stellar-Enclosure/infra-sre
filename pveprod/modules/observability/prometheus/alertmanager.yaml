@@ -1,0 +1,96 @@
+route:
+  receiver: discard
+  group_by: [cluster, env, component, alertname, namespace]
+  group_wait: 1m
+  group_interval: 10m
+  repeat_interval: 4h
+  routes:
+    - receiver: discard
+      matchers: ['alertname="Watchdog"']
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 1m
+    - receiver: telegram-acceptance
+      matchers: ['alertname="Stage12TelegramAcceptance"']
+      group_wait: 0s
+      group_interval: 5s
+      repeat_interval: 10m
+    - receiver: telegram-critical
+      matchers:
+        - 'env="test"'
+        - 'component="stellar-enclosure"'
+        - 'severity="critical"'
+        - 'alertname=~"StellarTestHTTP5xxHigh|StellarTestPodCrashLoopOrNotReady|StellarTestFlywayJobFailed"'
+      group_wait: 20s
+      group_interval: 3m
+      repeat_interval: 15m
+    - receiver: telegram-warning
+      matchers:
+        - 'env="test"'
+        - 'component="stellar-enclosure"'
+        - 'severity="warning"'
+        - 'alertname=~"StellarTestHTTP5xxHigh|StellarTestHTTPP99High|StellarTestJVMHeapHigh|StellarTestHikariPoolExhausted|StellarTestArgoCDOutOfSync"'
+    - receiver: discard
+      matchers: ['env="test"']
+    - receiver: telegram-self-heal-receipt
+      matchers: ['alertname="Stage12SelfHealReceipt"']
+      group_by: [cluster, env, component, alertname, severity]
+      group_wait: 20s
+      group_interval: 1m
+      repeat_interval: 24h
+    - receiver: telegram-rollout-abort
+      matchers: ['alertname="BaselineRolloutAnalysisFailed"']
+      group_wait: 20s
+      group_interval: 3m
+      repeat_interval: 15m
+    - receiver: telegram-critical
+      matchers: ['severity="critical"']
+      group_wait: 20s
+      group_interval: 3m
+      repeat_interval: 15m
+    - receiver: telegram-warning
+      matchers: ['severity="warning"']
+receivers:
+  - name: discard
+  - name: telegram-critical
+    telegram_configs:
+      - &telegram
+        bot_token_file: /etc/telegram/bot_token
+        chat_id_file: /etc/telegram/chat_id
+        send_resolved: true
+        parse_mode: ''
+        message: '{{ template "cnpl.telegram" . }}'
+  - name: telegram-warning
+    telegram_configs: [*telegram]
+  - name: telegram-acceptance
+    telegram_configs: [*telegram]
+  - name: telegram-rollout-abort
+    telegram_configs: [*telegram]
+  - name: telegram-self-heal-receipt
+    telegram_configs:
+      - <<: *telegram
+        send_resolved: false
+inhibit_rules:
+  - source_matchers: ['alertname="Stage13DRBackupFailed"', 'cluster!=""', 'env="platform"']
+    target_matchers: ['alertname="Stage13DRBackupStale"', 'cluster!=""', 'env="platform"']
+    equal: [cluster, env]
+  - source_matchers: ['alertname="Stage13VeleroBackupFailed"', 'cluster!=""', 'env="platform"']
+    target_matchers: ['alertname="Stage13VeleroBackupStale"', 'cluster!=""', 'env="platform"']
+    equal: [cluster, env]
+  - source_matchers: ['alertname="KubernetesNodeNotReady"', 'cluster!=""', 'node!=""']
+    target_matchers: ['alertname=~"NodeCPUHigh|NodeMemoryHigh|NodeDiskAlmostFull|NodeRuntimeProblem"', 'cluster!=""', 'node!=""']
+    equal: [cluster, node]
+  - source_matchers: ['alertname="CephHealthError"', 'cluster!=""']
+    target_matchers: ['alertname="CephHealthWarn"', 'cluster!=""']
+    equal: [cluster]
+  - source_matchers: ['alertname="CephMonQuorumLost"', 'cluster!=""']
+    target_matchers: ['alertname="CephMonQuorumDegraded"', 'cluster!=""']
+    equal: [cluster]
+  - source_matchers: ['alertname="PlatformTLSCertificateCritical"', 'cluster!=""', 'target!=""']
+    target_matchers: ['alertname="PlatformTLSCertificateExpiring"', 'cluster!=""', 'target!=""']
+    equal: [cluster, target]
+  - source_matchers: ['alertname="PlatformTLSProbeFailed"', 'cluster!=""', 'target!=""']
+    target_matchers: ['alertname=~"PlatformTLSCertificateCritical|PlatformTLSCertificateExpiring"', 'cluster!=""', 'target!=""']
+    equal: [cluster, target]
+templates:
+  - /etc/alertmanager/stage12.tmpl

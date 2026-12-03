@@ -1,0 +1,8 @@
+---
+dns_client_servers:
+  - 114.114.114.114
+dns_client_search: []
+dns_client_ignore_ipv6_auto_dns: true
+dns_client_allow_on_server: false
+dns_client_verify_domains:
+  - download.rockylinux.org

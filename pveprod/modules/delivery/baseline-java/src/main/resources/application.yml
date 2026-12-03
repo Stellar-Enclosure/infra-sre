@@ -1,0 +1,57 @@
+baseline:
+  banner: ${BASELINE_BANNER:Baseline Java}
+  stage12:
+    release-probe-failure: ${BASELINE_RELEASE_PROBE_FAILURE:false}
+    load-probe-enabled: ${BASELINE_LOAD_PROBE_ENABLED:false}
+spring:
+  application:
+    name: baseline-java
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
+  flyway:
+    enabled: false
+  sql:
+    init:
+      mode: never
+server:
+  port: 8080
+  shutdown: graceful
+  error:
+    include-message: never
+    include-stacktrace: never
+logging:
+  structured:
+    format:
+      console: logstash
+    json:
+      rename:
+        traceId: trace_id
+        spanId: span_id
+management:
+  server:
+    port: 8081
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+      slo:
+        http.server.requests: 100ms,250ms,500ms,1s
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+          connect-timeout: 2s
+          timeout: 4s
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,baselineDependencies

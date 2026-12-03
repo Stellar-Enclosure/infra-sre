@@ -1,0 +1,144 @@
+# Managed by pve-access.sh. Headlamp and Hubble are available on the private listener.
+# Use the TCP peer even if another Nginx site has a real-IP configuration.
+geo $realip_remote_addr $cnpl0704_manager {
+    default 0;
+    10.77.21.0/24 1;
+    172.22.92.15/32 1;
+    172.22.92.1/32 1;
+}
+geo $realip_remote_addr $cnpl0704_agent_node {
+    default 0;
+    172.22.92.104/32 1;
+    172.22.92.105/32 1;
+}
+map "$server_addr:$cnpl0704_manager" $cnpl0704_console_allowed {
+    default 0;
+    "172.22.92.1:1" 1;
+}
+map "$server_addr:$cnpl0704_manager:$cnpl0704_agent_node:$uri" $cnpl0704_rancher_allowed {
+    default 0;
+    ~^125\.94\.244\.47: 1;
+    ~^172\.22\.92\.1:1: 1;
+    ~^172\.22\.92\.1:0:1:/(ping|cacerts|v3/settings/cacerts|v3/connect(/[a-z0-9-]+)?)$ 1;
+}
+map $http_upgrade $cnpl0704_connection {
+    default upgrade;
+    '' '';
+}
+map $uri $cnpl0704_accept_encoding {
+    default $http_accept_encoding;
+    ~^/hubble/ "";
+}
+map $upstream_http_content_type $cnpl0704_hubble_cache {
+    default "";
+    ~^text/html "no-store";
+}
+log_format cnpl0704_access '$realip_remote_addr $server_addr $host $request_method $uri $status $upstream_addr $upstream_status';
+
+upstream cnpl0704_headlamp {
+    server 172.22.92.104:@HEADLAMP_PORT@ max_fails=0;
+    server 172.22.92.105:@HEADLAMP_PORT@ max_fails=0;
+}
+upstream cnpl0704_hubble_ui {
+    server 172.22.92.104:@HUBBLE_UI_PORT@ max_fails=0;
+    server 172.22.92.105:@HUBBLE_UI_PORT@ max_fails=0;
+}
+upstream cnpl0704_rancher {
+    server 172.22.92.104:@RANCHER_PORT@ max_fails=1 fail_timeout=5s;
+    server 172.22.92.105:@RANCHER_PORT@ max_fails=1 fail_timeout=5s;
+}
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name console.k8s.internal.egon.top;
+    server_tokens off;
+    access_log /var/log/nginx/cnpl-07-04-access.log cnpl0704_access;
+    ssl_certificate /etc/nginx/tls/cnpl-07-04/console.k8s.internal.egon.top.crt;
+    ssl_certificate_key /etc/nginx/tls/cnpl-07-04/console.k8s.internal.egon.top.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    if ($cnpl0704_console_allowed = 0) { return 403; }
+    if ($ssl_server_name != console.k8s.internal.egon.top) { return 421; }
+
+    proxy_bind 172.22.92.1;
+    proxy_http_version 1.1;
+    proxy_set_header Host console.k8s.internal.egon.top;
+    proxy_set_header X-Real-IP $realip_remote_addr;
+    proxy_set_header X-Forwarded-For $realip_remote_addr;
+    proxy_set_header X-Forwarded-Host console.k8s.internal.egon.top;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-Port 443;
+    proxy_set_header Forwarded "";
+    proxy_set_header Authorization "";
+    proxy_set_header Accept-Encoding $cnpl0704_accept_encoding;
+    proxy_set_header X-Forwarded-User "";
+    proxy_set_header X-Forwarded-Group "";
+    proxy_set_header X-Forwarded-Email "";
+    proxy_set_header X-Forwarded-Id-Token "";
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $cnpl0704_connection;
+    proxy_connect_timeout 2s;
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+    proxy_next_upstream error timeout http_502 http_503 http_504;
+    proxy_next_upstream_tries 2;
+    proxy_buffering off;
+
+    location = /dashboard { return 308 /dashboard/; }
+    location = /dashboard/c/main/token {
+        add_header Cache-Control "no-store" always;
+        return 302 /dashboard/;
+    }
+    location = /dashboard/c/main/login {
+        add_header Cache-Control "no-store" always;
+        return 302 /dashboard/;
+    }
+    location /dashboard/ {
+        proxy_pass http://cnpl0704_headlamp;
+    }
+    location = /hubble { return 308 /hubble/; }
+    location /hubble/ {
+        auth_basic "CNPL management";
+        auth_basic_user_file /etc/nginx/console-auth-07-04.htpasswd;
+        # The bundled minifier removes quotes, so Cilium's quoted base-tag filter misses it.
+        sub_filter '<base href=/>' '<base href="/hubble/">';
+        add_header Cache-Control $cnpl0704_hubble_cache always;
+        proxy_pass http://cnpl0704_hubble_ui;
+    }
+    location / { return 404; }
+}
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name rancher.egon.top;
+    server_tokens off;
+    access_log /var/log/nginx/cnpl-07-04-access.log cnpl0704_access;
+    ssl_certificate /etc/nginx/tls/cnpl-07-04/rancher.egon.top.crt;
+    ssl_certificate_key /etc/nginx/tls/cnpl-07-04/rancher.egon.top.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    client_max_body_size 64m;
+
+    if ($cnpl0704_rancher_allowed = 0) { return 403; }
+    if ($ssl_server_name != rancher.egon.top) { return 421; }
+
+    proxy_bind 172.22.92.1;
+    proxy_http_version 1.1;
+    proxy_set_header Host rancher.egon.top;
+    proxy_set_header X-Real-IP $realip_remote_addr;
+    proxy_set_header X-Forwarded-For $realip_remote_addr;
+    proxy_set_header X-Forwarded-Host rancher.egon.top;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-Port 443;
+    proxy_set_header Forwarded "";
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $cnpl0704_connection;
+    proxy_connect_timeout 2s;
+    proxy_read_timeout 900s;
+    proxy_send_timeout 900s;
+    proxy_next_upstream error timeout http_502 http_503 http_504;
+    proxy_next_upstream_tries 2;
+    proxy_buffering off;
+    location / { proxy_pass http://cnpl0704_rancher; }
+}

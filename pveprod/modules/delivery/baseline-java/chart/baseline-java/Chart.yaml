@@ -1,0 +1,6 @@
+apiVersion: v2
+name: baseline-java
+description: Java Baseline for the PVE delivery platform
+type: application
+version: 1.0.0
+appVersion: "1.0.0"

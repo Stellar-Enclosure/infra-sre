@@ -1,0 +1,138 @@
+---
+- name: 读取 cp01 保存的集群 UID 文件状态
+  ansible.builtin.stat:
+    path: "{{ k8s_cluster_host_state }}/cluster.uid"
+    follow: false
+    get_checksum: false
+    get_mime: false
+  register: k8s_cluster_cp_uid_file
+
+- name: 检查 cp01 保存的 UID 文件是 root 私有普通文件
+  ansible.builtin.assert:
+    that:
+      - not k8s_cluster_cp_uid_file.stat.exists or (k8s_cluster_cp_uid_file.stat.isreg and k8s_cluster_cp_uid_file.stat.uid == 0 and k8s_cluster_cp_uid_file.stat.mode == '0600')
+    quiet: true
+
+- name: 为首次自举确认 admin 无现有 kubeconfig 或集群 UID
+  ansible.builtin.assert:
+    that:
+      - not (hostvars.admin.k8s_cluster_admin_files.results | map(attribute='stat.exists') | list is any)
+    fail_msg: admin 存在已登记 kubeconfig 或 UID，cp01 没有本阶段 UID。保留现场并核对实际集群身份。
+    quiet: true
+  when: not k8s_cluster_cp_uid_file.stat.exists
+
+- name: 初始化空白集群的只读基准
+  ansible.builtin.set_fact:
+    k8s_cluster_uid_before: ""
+    k8s_cluster_registered_nodes: []
+    k8s_cluster_ca_before: ""
+  when: not k8s_cluster_cp_uid_file.stat.exists
+
+- name: 已有集群使用 cp01 直连 API 验证身份和成员
+  when: k8s_cluster_cp_uid_file.stat.exists
+  block:
+    - name: 读本地登记的 UID
+      ansible.builtin.command: "cat {{ k8s_cluster_host_state }}/cluster.uid"
+      register: k8s_cluster_cp_uid_saved
+      changed_when: false
+      check_mode: false
+
+    - name: 读直连 API 的 kube-system UID
+      ansible.builtin.command:
+        argv: "{{ k8s_cluster_kubectl_local + ['get', 'namespace', 'kube-system', '-o', 'jsonpath={.metadata.uid}'] }}"
+      register: k8s_cluster_cp_uid_live
+      changed_when: false
+      check_mode: false
+
+    - name: 断言本地 UID 与实际 API 相同
+      ansible.builtin.assert:
+        that:
+          - k8s_cluster_cp_uid_saved.stdout is match(k8s_cluster_uid_pattern)
+          - k8s_cluster_cp_uid_live.stdout == k8s_cluster_cp_uid_saved.stdout
+        fail_msg: cp01 持有的集群与已登记 UID 不一致。保留现场并停止。
+        quiet: true
+
+    - name: 若 admin 有 UID 则确认其仍与本机 API 相同
+      ansible.builtin.command: "cat {{ k8s_cluster_admin_uid }}"
+      register: k8s_cluster_saved_admin_uid
+      delegate_to: admin
+      become: false
+      changed_when: false
+      check_mode: false
+      when: hostvars.admin.k8s_cluster_admin_files.results[1].stat.exists
+      failed_when: k8s_cluster_saved_admin_uid.stdout != k8s_cluster_cp_uid_live.stdout
+
+    - name: 核对已部署的基础镜像物料登记
+      ansible.builtin.command: "cat {{ k8s_cluster_host_state }}/core-material.sha256"
+      register: k8s_cluster_saved_core_material
+      changed_when: false
+      check_mode: false
+      failed_when: k8s_cluster_saved_core_material.rc != 0 or k8s_cluster_saved_core_material.stdout != k8s_cluster_core_material_hash
+
+    - name: 读取直连 API 的节点列表
+      ansible.builtin.command:
+        argv: "{{ k8s_cluster_kubectl_local + ['get', 'nodes', '-o', 'json'] }}"
+      register: k8s_cluster_cp_nodes
+      changed_when: false
+      check_mode: false
+
+    - name: 读取现有 kubeadm 网络配置
+      ansible.builtin.command:
+        argv: "{{ k8s_cluster_kubectl_local + ['-n', 'kube-system', 'get', 'configmap', 'kubeadm-config', '-o', 'jsonpath={.data.ClusterConfiguration}'] }}"
+      register: k8s_cluster_cp_cfg
+      changed_when: false
+      check_mode: false
+
+    - name: 核对重跑集群的网络、物料与节点边界
+      ansible.builtin.assert:
+        that:
+          - cluster_cfg.clusterName == k8s_cluster_name
+          - cluster_cfg.controlPlaneEndpoint == (k8s_cluster_api_fqdn ~ ':6443')
+          - cluster_cfg.kubernetesVersion == pveprod_0704_kubernetes_version
+          - cluster_cfg.imageRepository == pveprod_0704_kubeadm_image_repository
+          - cluster_cfg.networking.podSubnet == k8s_cluster_pod_cidr
+          - cluster_cfg.networking.serviceSubnet == k8s_cluster_service_cidr
+          - cluster_cfg.networking.dnsDomain == 'cluster.local'
+          - cluster_cfg.proxy.disabled | bool
+          - "'cp01' in registered"
+          - registered | difference(groups['k8s_nodes']) | length == 0
+        fail_msg: 已运行集群与 07-04 登记不符，保留现场并停止。
+        quiet: true
+      vars:
+        cluster_cfg: "{{ k8s_cluster_cp_cfg.stdout | from_yaml }}"
+        registered: "{{ (k8s_cluster_cp_nodes.stdout | from_json)['items'] | map(attribute='metadata.name') | list }}"
+
+    - name: 读取现有集群 CA 并保存报到基准
+      ansible.builtin.command:
+        argv: "{{ k8s_cluster_kubectl_local + ['config', 'view', '--raw', '--flatten', '--minify', '-o', 'jsonpath={.clusters[0].cluster.certificate-authority-data}'] }}"
+      register: k8s_cluster_cp_ca
+      changed_when: false
+      check_mode: false
+
+    - name: 记录现有集群的整批前检基准
+      ansible.builtin.set_fact:
+        k8s_cluster_uid_before: "{{ k8s_cluster_cp_uid_live.stdout }}"
+        k8s_cluster_registered_nodes: "{{ (k8s_cluster_cp_nodes.stdout | from_json)['items'] }}"
+        k8s_cluster_ca_before: "{{ k8s_cluster_cp_ca.stdout }}"
+
+    - name: 若 admin 存在 kubeconfig 则核对其 CA、端点和 context
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - "--kubeconfig={{ k8s_cluster_admin_kubeconfig }}"
+          - config
+          - view
+          - --raw
+          - --flatten
+          - --minify
+          - -o
+          - 'jsonpath={.current-context}{" "}{.clusters[0].cluster.server}{" "}{.clusters[0].cluster.certificate-authority-data}'
+      register: k8s_cluster_saved_admin_config
+      delegate_to: admin
+      become: false
+      changed_when: false
+      check_mode: false
+      when: hostvars.admin.k8s_cluster_admin_files.results[0].stat.exists
+      failed_when: >-
+        k8s_cluster_saved_admin_config.stdout.split() !=
+        ['kubernetes-admin@' ~ k8s_cluster_name, 'https://' ~ k8s_cluster_api_fqdn ~ ':6443', k8s_cluster_ca_before]

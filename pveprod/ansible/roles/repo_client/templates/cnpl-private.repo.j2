@@ -1,0 +1,117 @@
+# Managed by cnpl pveprod Ansible role: repo_client
+[cnpl-baseos]
+name=CNPL Nexus - Rocky Linux $releasever - BaseOS
+baseurl=https://{{ repo_client_nexus_fqdn }}/repository/rocky-baseos/
+enabled=1
+gpgcheck=1
+sslverify=1
+proxy=_none_
+username={{ repo_client_username }}
+password={{ repo_client_effective_password }}
+metadata_expire=6h
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-10
+
+[cnpl-appstream]
+name=CNPL Nexus - Rocky Linux $releasever - AppStream
+baseurl=https://{{ repo_client_nexus_fqdn }}/repository/rocky-appstream/
+enabled=1
+gpgcheck=1
+sslverify=1
+proxy=_none_
+username={{ repo_client_username }}
+password={{ repo_client_effective_password }}
+metadata_expire=6h
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-10
+
+[cnpl-extras]
+name=CNPL Nexus - Rocky Linux $releasever - Extras
+baseurl=https://{{ repo_client_nexus_fqdn }}/repository/rocky-extras/
+enabled=1
+gpgcheck=1
+sslverify=1
+proxy=_none_
+username={{ repo_client_username }}
+password={{ repo_client_effective_password }}
+metadata_expire=6h
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-10
+
+[cnpl-crb]
+name=CNPL Nexus - Rocky Linux $releasever - CRB
+baseurl=https://{{ repo_client_nexus_fqdn }}/repository/rocky-crb/
+enabled=1
+gpgcheck=1
+sslverify=1
+proxy=_none_
+username={{ repo_client_username }}
+password={{ repo_client_effective_password }}
+metadata_expire=6h
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-10
+
+[cnpl-epel]
+name=CNPL Nexus - EPEL $releasever
+baseurl=https://{{ repo_client_nexus_fqdn }}/repository/epel-10/
+enabled=1
+gpgcheck=1
+sslverify=1
+proxy=_none_
+username={{ repo_client_username }}
+password={{ repo_client_effective_password }}
+metadata_expire=6h
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-EPEL-10
+{% if repo_client_docker_enabled | bool %}
+
+[cnpl-docker-ce-stable]
+name=CNPL Nexus - Docker CE Stable
+baseurl=https://{{ repo_client_nexus_fqdn }}/repository/docker-ce-stable/
+enabled=1
+gpgcheck=1
+sslverify=1
+proxy=_none_
+username={{ repo_client_username }}
+password={{ repo_client_effective_password }}
+metadata_expire=6h
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Docker-CE
+
+{% endif %}
+{% if repo_client_k8s_enabled | bool %}
+
+[cnpl-kubernetes-v1.35]
+name=CNPL Nexus - Kubernetes v1.35
+baseurl=https://{{ repo_client_nexus_fqdn }}/repository/kubernetes-v1.35/
+enabled=1
+gpgcheck=1
+sslverify=1
+proxy=_none_
+username={{ repo_client_username }}
+password={{ repo_client_effective_password }}
+metadata_expire=6h
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Kubernetes
+{% endif %}
+{% if repo_client_ceph_enabled | bool %}
+
+[cnpl-ceph-tentacle]
+name=CNPL Nexus - CentOS Storage SIG Ceph Tentacle
+baseurl=https://{{ repo_client_nexus_fqdn }}/repository/ceph-tentacle/
+enabled=1
+gpgcheck=1
+sslverify=1
+proxy=_none_
+username={{ repo_client_username }}
+password={{ repo_client_effective_password }}
+metadata_expire=6h
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-CentOS-SIG-Storage
+{% endif %}
+{% if repo_client_gitlab_enabled | bool %}
+
+[cnpl-gitlab-ce]
+name=CNPL Nexus - GitLab CE
+baseurl=https://{{ repo_client_nexus_fqdn }}/repository/gitlab-ce/
+enabled=1
+gpgcheck=1
+sslverify=1
+proxy=_none_
+username={{ repo_client_username }}
+password={{ repo_client_effective_password }}
+metadata_expire=5m
+gpgkey=file:///etc/pki/rpm-gpg/gitlab-package-CB947AD886C8E8FD.asc
+{% endif %}

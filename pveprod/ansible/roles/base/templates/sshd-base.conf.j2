@@ -1,0 +1,13 @@
+# Managed by cnpl pveprod Ansible role: base
+PermitRootLogin no
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+MaxAuthTries 4
+ClientAliveInterval 300
+ClientAliveCountMax {{ base_sshd_client_alive_count_max }}
+X11Forwarding no
+{% for line in base_sshd_extra_lines %}
+{{ line }}
+{% endfor %}

@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "$0")"
+
+export KUBECONFIG="$HOME/.kube/pveprod-07-04.conf"
+[[ $(hostname -s) == admin && $(id -un) == ops ]]
+[[ $(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]]
+[[ $(kubectl get namespace observability -o jsonpath='{.metadata.labels.app\.kubernetes\.io/part-of}') == pveprod-stage12 ]]
+[[ $# -ge 1 ]] || { printf 'Usage: bash install-watchdog /path/to/authenticated-pve-root-ca.pem [--enable AM_NODE_IP ...]\n' >&2; exit 2; }
+pve_ca=$1
+shift
+if (( $# > 0 )); then
+    [[ $1 == --enable && $# -ge 2 ]]
+    shift
+    for source in "$@"; do
+        [[ $source =~ ^172\.22\.92\.(104|105|109|110)$ ]] || { printf 'Unexpected Alertmanager source address\n' >&2; exit 2; }
+    done
+fi
+
+secret_dir="$HOME/.cnpl-secrets/stage12-watchdog"
+mkdir -p -m 0700 "$secret_dir"
+[[ ! -L $secret_dir && $(stat -c '%u:%a' "$secret_dir") == "$(id -u):700" ]]
+host=admin.mgmt.internal.egon.top
+leaf="$HOME/.cnpl-pki/issued/$host"
+root_ca="$HOME/.cnpl-pki/root/ca.crt"
+openssl verify -CAfile "$root_ca" -purpose sslserver -verify_hostname "$host" "$leaf/server.crt"
+openssl x509 -checkend 1209600 -in "$leaf/server.crt" -noout
+diff -q <(openssl x509 -in "$leaf/server.crt" -pubkey -noout) <(openssl pkey -in "$leaf/server.key" -pubout)
+[[ $(stat -c '%u:%a' "$HOME/.cnpl-secrets/telegram-alert.env") == "$(id -u):600" ]]
+
+scratch=$(mktemp -d "$secret_dir/staging.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d >"$scratch/kube-ca.pem"
+curl --silent --show-error --fail --max-time 6 --cacert "$pve_ca" --output /dev/null \
+  https://ProdPVE92:8006/
+curl --silent --show-error --fail --max-time 6 --cacert "$scratch/kube-ca.pem" --output /dev/null \
+  https://172.22.92.100:6443/livez
+if [[ ! -e "$secret_dir/watchdog.token" && ! -L "$secret_dir/watchdog.token" ]]; then
+    openssl rand -hex 32 >"$scratch/token"
+    ln "$scratch/token" "$secret_dir/watchdog.token"
+fi
+[[ ! -L "$secret_dir/watchdog.token" && $(stat -c '%u:%a' "$secret_dir/watchdog.token") == "$(id -u):600" ]]
+grep -Eq '^[a-f0-9]{64}$' "$secret_dir/watchdog.token"
+install -m 0600 "$leaf/fullchain.crt" "$secret_dir/tls.crt"
+install -m 0600 "$leaf/server.key" "$secret_dir/tls.key"
+install -m 0600 "$scratch/kube-ca.pem" "$secret_dir/kube-ca.pem"
+install -m 0600 "$pve_ca" "$secret_dir/pve-ca.pem"
+
+kubectl -n observability create secret generic stage12-watchdog-auth \
+    --from-file="token=$secret_dir/watchdog.token" --dry-run=client -o json |
+    kubectl apply --server-side --field-manager=cnpl-stage12-watchdog -o name -f -
+
+sudo -n install -d -m 0755 /usr/local/libexec/cnpl-stage12-watchdog
+sudo -n install -m 0644 telegram.py watchdog.py tls_probes.py tls-targets.json /usr/local/libexec/cnpl-stage12-watchdog/
+sudo -n install -m 0644 cnpl-stage12-watchdog.service /etc/systemd/system/
+system_credentials=/etc/cnpl-stage12/credentials/watchdog
+sudo -n install -d -o root -g root -m 0700 /etc/cnpl-stage12/credentials "$system_credentials"
+sudo -n install -o root -g root -m 0600 "$HOME/.cnpl-secrets/telegram-alert.env" "$system_credentials/telegram-alert.env"
+for item in watchdog.token tls.crt tls.key pve-ca.pem kube-ca.pem; do
+    sudo -n install -o root -g root -m 0600 "$secret_dir/$item" "$system_credentials/$item"
+done
+sudo -n restorecon -R /usr/local/libexec/cnpl-stage12-watchdog /etc/systemd/system/cnpl-stage12-watchdog.service
+sudo -n restorecon -R "$system_credentials"
+sudo -n systemd-analyze verify /etc/systemd/system/cnpl-stage12-watchdog.service
+sudo -n systemctl daemon-reload
+
+if (( $# > 0 )); then
+    for source in "$@"; do
+        rule="rule family=\"ipv4\" source address=\"$source/32\" port port=\"9444\" protocol=\"tcp\" accept"
+        sudo -n firewall-cmd --zone=public --permanent --add-rich-rule="$rule"
+        sudo -n firewall-cmd --zone=public --add-rich-rule="$rule"
+    done
+    sudo -n systemctl enable cnpl-stage12-watchdog.service
+    sudo -n systemctl restart cnpl-stage12-watchdog.service
+    sudo -n systemctl is-active cnpl-stage12-watchdog.service
+fi

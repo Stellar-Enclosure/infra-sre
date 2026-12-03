@@ -1,0 +1,12 @@
+$TTL 300
+@   IN SOA  ns1.mgmt.{{ dns_server_zone }}. hostmaster.{{ dns_server_zone }}. (
+            {{ dns_server_serial }} ; serial
+            1H          ; refresh
+            15M         ; retry
+            1W          ; expire
+            5M )        ; minimum
+@   IN NS   ns1.mgmt.{{ dns_server_zone }}.
+
+{% for ptr in dns_server_ptr_records %}
+{{ "%-8s" | format(ptr.octet) }} IN PTR  {{ ptr.fqdn }}
+{% endfor %}

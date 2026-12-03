@@ -1,0 +1,48 @@
+---
+- name: 初始化 07-04 Harbor Helm OCI 项目与项目机器人
+  hosts: harbor
+  gather_facts: false
+  become: true
+  tasks:
+    - name: 核对 PVE prod 目标及既有凭据存放路径
+      ansible.builtin.assert:
+        that:
+          - ansible_host == '172.22.92.12'
+          - hostvars['admin'].ansible_host == '172.22.92.15'
+          - lookup('env', 'USER') == 'ops'
+          - lookup('env', 'HOME') == '/home/ops'
+        fail_msg: 请在 PVE prod admin 的 ops 会话运行此入口。
+
+    - name: 从控制端读取受控 Harbor 管理员凭据
+      ansible.builtin.slurp:
+        src: /home/ops/.cnpl-secrets/harbor-admin.password
+      delegate_to: admin
+      become: false
+      register: harbor_charts_admin
+      no_log: true
+
+    - name: 在现有 Harbor 中幂等创建 charts 私有项目与限定作用域的发布和读取身份
+      ansible.builtin.script: ../roles/harbor_server/files/configure_harbor.py
+      args:
+        executable: python3
+      environment:
+        CNPL_HARBOR_ADMIN_PASSWORD: "{{ harbor_charts_admin.content | b64decode | trim }}"
+        CNPL_HARBOR_CHARTS_ONLY: "1"
+      register: harbor_charts_result
+      changed_when: (harbor_charts_result.stdout | from_json).changed | bool
+      no_log: true
+
+    - name: 将既有 Harbor 机器人凭据文件更新到 admin 受控路径
+      ansible.builtin.fetch:
+        src: /etc/cnpl-harbor/robots.json
+        dest: /home/ops/.cnpl-secrets/harbor-robots.json
+        flat: true
+      no_log: true
+
+    - name: 复核控制端凭据文件权限
+      ansible.builtin.file:
+        path: /home/ops/.cnpl-secrets/harbor-robots.json
+        mode: "0600"
+      delegate_to: admin
+      become: false
+      no_log: true

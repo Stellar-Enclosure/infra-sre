@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cnpl-0901
+  labels:
+    app.kubernetes.io/part-of: cnpl-0901
+    pod-security.kubernetes.io/enforce: restricted

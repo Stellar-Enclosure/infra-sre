@@ -1,0 +1,195 @@
+---
+- name: 核对控制端已签发 GitLab 叶证书与私钥
+  ansible.builtin.stat:
+    path: "{{ gitlab_server_pki_dir }}/{{ item }}"
+  loop:
+    - fullchain.crt
+    - server.key
+  delegate_to: localhost
+  become: false
+  register: gitlab_server_cert_local
+
+- name: 断言内部证书材料存在
+  ansible.builtin.assert:
+    that:
+      - gitlab_server_cert_local.results | map(attribute='stat.exists') | list is all
+    fail_msg: "缺少 GitLab 叶证书，请先在 admin 运行 ./scripts/manage-pki.sh issue {{ gitlab_server_fqdn }} {{ ansible_host }}"
+    quiet: true
+
+- name: 复制 GitLab GPG 公钥
+  ansible.builtin.copy:
+    src: "{{ item.file }}"
+    dest: "/etc/pki/rpm-gpg/{{ item.file }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ gitlab_server_gpg_keys }}"
+  loop_control:
+    label: "{{ item.fingerprint }}"
+
+- name: 按指纹导入 GitLab GPG 公钥
+  ansible.builtin.rpm_key:
+    key: "/etc/pki/rpm-gpg/{{ item.file }}"
+    fingerprint: "{{ item.fingerprint }}"
+  loop: "{{ gitlab_server_gpg_keys }}"
+  loop_control:
+    label: "{{ item.fingerprint }}"
+
+- name: 通过 Nexus 配置服务所需 RPM 来源
+  ansible.builtin.include_role:
+    name: repo_client
+  when: repo_client_enabled | default(false) | bool
+
+- name: 配置 GitLab CE RPM 仓库（严格校验 RPM GPG 签名与 HTTPS TLS）
+  ansible.builtin.yum_repository:
+    name: gitlab_gitlab-ce
+    description: GitLab CE (el/10)
+    baseurl: "{{ gitlab_server_repo_baseurl }}"
+    gpgcheck: true
+    repo_gpgcheck: "{{ gitlab_server_repo_gpgcheck | bool }}"
+    gpgkey: "{{ gitlab_server_gpg_keys | map(attribute='file') | map('regex_replace', '^', 'file:///etc/pki/rpm-gpg/') | list }}"
+    sslverify: true
+    metadata_expire: "300"
+    enabled: true
+  when: not (repo_client_enabled | default(false) | bool)
+
+- name: 安装 GitLab CE 系统前置包
+  ansible.builtin.dnf:
+    name:
+      - policycoreutils-python-utils
+      - perl-interpreter
+      - openssh-server
+    state: present
+
+- name: 准备 /etc/gitlab 配置与证书目录
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /etc/gitlab, mode: "0775"}
+    - {path: /etc/gitlab/ssl, mode: "0755"}
+    - {path: /etc/gitlab/trusted-certs, mode: "0755"}
+
+- name: 写入 skip-auto-reconfigure 标记（防止后续升级隐式重配）
+  ansible.builtin.copy:
+    dest: /etc/gitlab/skip-auto-reconfigure
+    content: ""
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: 下发内部 CA 签发的 GitLab TLS 证书链与私钥
+  ansible.builtin.copy:
+    src: "{{ gitlab_server_pki_dir }}/{{ item.src }}"
+    dest: "/etc/gitlab/ssl/{{ gitlab_server_fqdn }}.{{ item.ext }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {src: fullchain.crt, ext: crt, mode: "0644"}
+    - {src: server.key, ext: key, mode: "0600"}
+  loop_control:
+    label: "{{ item.ext }}"
+  diff: false
+  notify: 校验并重新配置 GitLab
+
+- name: 向 GitLab 内置 OpenSSL 导入内部公开根 CA
+  ansible.builtin.copy:
+    src: "{{ gitlab_server_root_ca }}"
+    dest: /etc/gitlab/trusted-certs/cnpl-lab-root-ca.crt
+    owner: root
+    group: root
+    mode: "0644"
+  notify: 校验并重新配置 GitLab
+
+- name: 检查 gitlab-ctl 是否已安装
+  ansible.builtin.stat:
+    path: /usr/bin/gitlab-ctl
+  register: gitlab_server_installed
+
+- name: 渲染 /etc/gitlab/gitlab.rb
+  ansible.builtin.template:
+    src: gitlab.rb.j2
+    dest: /etc/gitlab/gitlab.rb
+    owner: root
+    group: root
+    mode: "0600"
+  notify: 校验并重新配置 GitLab
+
+- name: 安装锁定版本的 GitLab CE RPM
+  ansible.builtin.dnf:
+    name: "{{ gitlab_server_package }}"
+    state: present
+  async: 1800
+  poll: 15
+
+- name: 校验 /etc/gitlab/gitlab.rb Ruby 语法
+  ansible.builtin.command: /opt/gitlab/embedded/bin/ruby -c /etc/gitlab/gitlab.rb
+  changed_when: false
+
+- name: 确保首次 gitlab-ctl reconfigure 完成
+  ansible.builtin.shell: |
+    set -euo pipefail
+    gitlab-ctl reconfigure
+    touch /etc/gitlab/.cnpl-first-reconfigure-done
+  args:
+    creates: /etc/gitlab/.cnpl-first-reconfigure-done
+  async: 1800
+  poll: 15
+
+- name: 立即执行待处理的 GitLab 重新配置
+  ansible.builtin.meta: flush_handlers
+
+- name: 按受控输入设置 GitLab 初始 root 口令（只设置一次）
+  ansible.builtin.shell: >-
+    gitlab-rails runner 'u = User.find_by_username("root");
+    u.password = u.password_confirmation = ENV.fetch("CNPL_GITLAB_ROOT_PASSWORD");
+    u.password_automatically_set = false; u.save!'
+    && touch /etc/gitlab/.cnpl-root-password-set
+  args:
+    creates: /etc/gitlab/.cnpl-root-password-set
+  environment:
+    CNPL_GITLAB_ROOT_PASSWORD: "{{ gitlab_server_root_password }}"
+  no_log: true
+  when: gitlab_server_root_password | default('') | length > 0
+
+- name: 清理不再有效的安装默认初始口令文件
+  ansible.builtin.file:
+    path: /etc/gitlab/initial_root_password
+    state: absent
+
+- name: 验证 GitLab root 口令与受控输入一致
+  ansible.builtin.command: >-
+    gitlab-rails runner 'puts User.find_by_username("root").valid_password?(ENV.fetch("CNPL_GITLAB_ROOT_PASSWORD"))'
+  environment:
+    CNPL_GITLAB_ROOT_PASSWORD: "{{ gitlab_server_root_password }}"
+  register: gitlab_server_pw_check
+  changed_when: false
+  failed_when: gitlab_server_pw_check.rc != 0 or gitlab_server_pw_check.stdout_lines[-1:] != ['true']
+  no_log: true
+  when: gitlab_server_root_password | default('') | length > 0
+
+- name: 确认 GitLab 核心组件运行且已停用内置 Prometheus/Alertmanager/Registry
+  ansible.builtin.command: gitlab-ctl status
+  register: gitlab_server_status
+  changed_when: false
+  retries: 12
+  delay: 10
+  until: gitlab_server_status.rc == 0
+
+- name: 断言已停用重复组件且 Puma worker 数量符合声明
+  ansible.builtin.shell: |
+    set -euo pipefail
+    STATUS="$(gitlab-ctl status)"
+    ! echo "$STATUS" | grep -qE '^(run|down): (prometheus|alertmanager|registry):'
+    PUMA_WORKERS=$(ps -eo args | grep -cE 'puma: cluster worker [0-9]+:' || true)
+    echo "puma_workers=$PUMA_WORKERS"
+    test "$PUMA_WORKERS" -eq {{ gitlab_server_puma_workers }}
+  register: gitlab_server_trim_check
+  changed_when: false
+  retries: 6
+  delay: 5
+  until: gitlab_server_trim_check.rc == 0

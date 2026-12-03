@@ -1,0 +1,55 @@
+hostname: rancher.egon.top
+replicas: 1
+extraNodeSelectorTerms:
+  - key: node-role.kubernetes.io/infra
+    operator: Exists
+resources:
+  requests:
+    cpu: "1"
+    memory: 2Gi
+  limits:
+    cpu: "4"
+    memory: 6Gi
+networkExposure:
+  type: none
+ingress:
+  enabled: false
+tls: external
+privateCA: true
+additionalTrustedCAs: true
+agentTLSMode: strict
+service:
+  type: ClusterIP
+useBundledSystemChart: true
+systemDefaultRegistry: harbor.k8s.internal.egon.top/bootstrap
+systemRegistryInheritsPullSecrets: false
+imagePullSecrets: []
+features: turtles=false,managed-system-upgrade-controller=false,fleet=true,continuous-delivery=true,uiextension=false
+fleet:
+  nodeSelector:
+    node-role.kubernetes.io/infra: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+webhook:
+  nodeSelector:
+    node-role.kubernetes.io/infra: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+image:
+  tag: v2.15.3@sha256:75c2bb84d76981f44e2dc7faa7a65dc09c64dc406b59b1d81289acf95e47ffff
+preUpgrade:
+  image:
+    tag: v0.8.3@sha256:05c74830a94ac451885ad7cb2628bb19eaedb97e0fbd097cdf3260cf38a22cfc
+postDelete:
+  image:
+    tag: v0.8.3@sha256:05c74830a94ac451885ad7cb2628bb19eaedb97e0fbd097cdf3260cf38a22cfc

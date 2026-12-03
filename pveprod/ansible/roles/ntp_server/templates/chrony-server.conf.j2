@@ -1,0 +1,19 @@
+# Managed by cnpl pveprod Ansible role: ntp_server
+{% for src in ntp_server_sources %}
+{{ src.type }} {{ src.address }} {{ src.options | default('iburst') }}
+{% endfor %}
+
+{% if ntp_server_serve_clients | bool %}
+{% for cidr in ntp_server_allow_cidrs %}
+allow {{ cidr }}
+{% endfor %}
+local stratum {{ ntp_server_local_stratum }}
+{% endif %}
+
+driftfile /var/lib/chrony/drift
+makestep 1.0 3
+rtcsync
+ntsdumpdir /var/lib/chrony
+leapsecmode slew
+leapseclist /usr/share/zoneinfo/leap-seconds.list
+logdir /var/log/chrony

@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+export PATH="$HOME/.local/bin:$PATH"
+export KUBECONFIG="$HOME/.kube/pveprod-07-04.conf"
+namespace=observability
+release=stage12-prometheus
+registry=harbor.k8s.internal.egon.top
+repo="$registry/stage12-observability"
+ca="$HOME/.cnpl-pki/root/ca.crt"
+robots="$HOME/.cnpl-secrets/stage12-harbor-robots.json"
+artifact_locks="$here/../artifacts"
+field_manager=cnpl-stage12-prometheus
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+kube() { kubectl --request-timeout=25s "$@"; }
+publish() { kube apply --server-side --field-manager "$field_manager" "$@"; }
+
+check_target() {
+    [[ $(hostname -s) == admin && $(id -un) == ops ]] || die 'Run as ops on admin.'
+    [[ $(kube get ns kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]] ||
+      die 'Unexpected Kubernetes cluster identity.'
+    kube get ns "$namespace" -o json | jq -e '
+        .metadata.labels["app.kubernetes.io/part-of"] == "pveprod-stage12" and
+        .metadata.labels["pod-security.kubernetes.io/enforce"] == "restricted"
+    ' >/dev/null || die 'Unexpected observability namespace owner or PSA policy.'
+}
+
+chart_material() {
+    local name upstream archive_sha digest archive version
+    local -a archives
+    IFS=$'\t' read -r name version upstream archive_sha digest < <(awk -F '\t' '$1=="prometheus"' "$artifact_locks/charts.tsv")
+    [[ $name == prometheus && $version =~ ^[0-9.]+$ && $archive_sha =~ ^[0-9a-f]{64}$ && $digest =~ ^sha256:[0-9a-f]{64}$ ]] ||
+      die 'Missing or invalid Prometheus archive lock.'
+    [[ -f "$robots" && ! -L "$robots" && $(stat -c '%u:%a' "$robots") == "$(id -u):600" ]] ||
+      die 'Harbor reader credential must be owned by ops and mode 0600.'
+    export HELM_REGISTRY_CONFIG="$scratch/registry.json"
+    jq -ce --arg registry "$registry" '
+        .read | {auths:{($registry):{auth:((.name+":"+.secret)|@base64)}}}
+    ' "$robots" > "$HELM_REGISTRY_CONFIG"
+    helm pull "oci://$repo/charts/prometheus@$digest" --ca-file "$ca" --destination "$scratch"
+    archives=("$scratch"/*.tgz)
+    [[ ${#archives[@]} == 1 ]] || die 'Expected one Prometheus chart archive.'
+    archive=${archives[0]}
+    [[ -f "$archive" && $(sha256sum "$archive" | cut -d' ' -f1) == "$archive_sha" ]] || die 'Prometheus chart checksum mismatch.'
+    printf '%s\n' "$archive" > "$scratch/archive"
+}
+
+check_images() {
+    local image name expected
+    while IFS= read -r image; do
+        name=${image#"$repo/"}
+        name=${name%%:*}
+        name=${name%%@*}
+        expected=$(awk -F '\t' -v name="$name" '$1==name {print $3}' "$artifact_locks/images.tsv")
+        [[ ${image##*@} == "$expected" ]] || die "Rendered digest does not match the Harbor lock for $name."
+    done < "$scratch/images"
+}
+
+configure() {
+    chart_material
+    archive=$(cat "$scratch/archive")
+    python3 "$here/render-values.py" "$@" > "$scratch/overlay.json"
+    values=(-f "$here/values.yaml" -f "$scratch/overlay.json")
+    helm lint "$archive" --kube-version v1.35.10 "${values[@]}"
+    helm template "$release" "$archive" --namespace "$namespace" --kube-version v1.35.10 "${values[@]}" > "$scratch/manifest.yaml"
+    python3 "$here/check-render.py" "$scratch/manifest.yaml" "$scratch"
+    check_images
+}
+
+check_secret() {
+    kube -n "$namespace" get secret "$1" -o name >/dev/null
+}
+
+policy_args() {
+    boundary=(-f "$here/network.yaml" -f "$here/pvc.yaml")
+    check_secret stage12-telegram
+    check_secret stage12-harbor-pull
+    local option
+    for option in "$@"; do
+        case "$option" in
+            --watchdog)
+                check_secret stage12-watchdog-auth
+                boundary+=(-f "$here/watchdog-network.yaml")
+                ;;
+            --self-heal)
+                check_secret stage12-self-heal-auth
+                boundary+=(-f "$here/self-heal-network.yaml")
+                ;;
+        esac
+    done
+}
+
+verify_ready() {
+    kube -n "$namespace" rollout status deployment/prometheus --timeout=180s
+    kube -n "$namespace" rollout status statefulset/alertmanager --timeout=180s
+    kube -n "$namespace" rollout status deployment/kube-state-metrics --timeout=180s
+    kube -n "$namespace" get pods -l "app.kubernetes.io/instance=$release" -o json | jq -er '
+      .items | select(length == 3) | .[] |
+      select(.spec.nodeName | test("^(infra0[12]|worker0[12])$")) |
+      [.metadata.name, .spec.nodeName, (.status.containerStatuses | map(.ready) | all | tostring)] | @tsv
+    ' > "$scratch/pods"
+    [[ $(awk '$3=="true"{n++} END{print n+0}' "$scratch/pods") == 3 ]] || die 'Expected exactly three ready pods on infra/worker.'
+    cat "$scratch/pods"
+    kube -n "$namespace" get pvc stage12-prometheus-data storage-alertmanager-0 -o json | jq -er '
+      .items[] | select(.status.phase == "Bound" and .spec.storageClassName == "ceph-rbd") |
+      [.metadata.name,.status.phase,.status.capacity.storage] | @tsv
+    ' > "$scratch/pvcs"
+    [[ $(wc -l < "$scratch/pvcs") == 2 ]] || die 'Expected both stage 12 RBD PVCs to be Bound.'
+    cat "$scratch/pvcs"
+    kube -n "$namespace" exec deployment/prometheus -c prometheus-server -- /bin/promtool check config /etc/config/prometheus.yml
+    kube -n "$namespace" exec statefulset/alertmanager -c alertmanager -- /bin/amtool check-config /etc/alertmanager/alertmanager.yml
+}
+
+reload_alertmanager() {
+    local expected actual attempt
+    expected=$(kube -n "$namespace" get configmap alertmanager -o jsonpath='{.data.alertmanager\.yml}' | sha256sum | cut -d ' ' -f1)
+    for attempt in $(seq 1 40); do
+        actual=$(kube -n "$namespace" exec statefulset/alertmanager -c alertmanager -- \
+            cat /etc/alertmanager/alertmanager.yml | sha256sum | cut -d ' ' -f1)
+        if [[ $actual == "$expected" ]]; then
+            kube -n "$namespace" exec statefulset/alertmanager -c alertmanager -- \
+                /bin/amtool check-config /etc/alertmanager/alertmanager.yml
+            kube -n "$namespace" exec statefulset/alertmanager -c alertmanager -- /bin/sh -ec 'kill -HUP 1'
+            return
+        fi
+        sleep 3
+    done
+    die 'Alertmanager projected configuration did not converge; keeping the running configuration.'
+}
+
+action=${1:-}
+[[ -n $action ]] || die 'Usage: stage {preflight|apply|verify|rollback} [--watchdog] [--self-heal]'
+shift
+check_target
+case "$action" in
+    preflight|apply)
+        policy_args "$@"
+        configure "$@"
+        publish --dry-run=server -o name "${boundary[@]}"
+        kube -n "$namespace" apply --server-side --dry-run=server --field-manager helm -o name -f "$scratch/manifest.yaml"
+        if [[ $action == apply ]]; then
+            "$here/host-dns-proxy" apply
+            publish "${boundary[@]}"
+            for policy in stage12-prometheus stage12-alertmanager stage12-kube-state-metrics; do
+                kube -n "$namespace" wait "cnp/$policy" --for='jsonpath={.status.conditions[?(@.type=="Valid")].status}=True' --timeout=30s
+            done
+            helm upgrade --install "$release" "$archive" --namespace "$namespace" --rollback-on-failure --timeout 5m "${values[@]}"
+            verify_ready
+            reload_alertmanager
+        fi
+        ;;
+    verify)
+        [[ $# == 0 ]] || die 'verify accepts no arguments.'
+        "$here/host-dns-proxy" check
+        verify_ready
+        ;;
+    rollback)
+        [[ $# == 1 && $1 =~ ^[1-9][0-9]*$ ]] || die 'Usage: stage rollback PREVIOUS_HELM_REVISION'
+        helm get manifest "$release" --revision "$1" --namespace "$namespace" > "$scratch/manifest.yaml"
+        python3 "$here/check-render.py" "$scratch/manifest.yaml" "$scratch" --allow-legacy-rules
+        helm rollback "$release" "$1" --namespace "$namespace" --wait --timeout 5m
+        verify_ready
+        reload_alertmanager
+        ;;
+    *) die "Unexpected action: $action" ;;
+esac

@@ -1,0 +1,50 @@
+---
+pveprod_0704_bootstrap_apply: false
+
+k8s_cluster_name: pveprod-07-04
+k8s_cluster_api_fqdn: api.k8s.internal.egon.top
+k8s_cluster_api_vip: 172.22.92.100
+k8s_cluster_pod_cidr: 10.244.0.0/16
+k8s_cluster_service_cidr: 192.168.20.0/24
+k8s_cluster_admin_kubeconfig: /home/ops/.kube/pveprod-07-04.conf
+k8s_cluster_admin_uid: /home/ops/.kube/pveprod-07-04.uid
+k8s_cluster_host_state: /root/cnpl-pveprod-07-04
+k8s_cluster_cp_kubeconfig: /etc/kubernetes/admin.conf
+k8s_cluster_vip_kubeconfig: /etc/kubernetes/kube-vip.conf
+k8s_cluster_vip_manifest: /etc/kubernetes/manifests/kube-vip.yaml
+k8s_cluster_vip_lease: pveprod-07-04-kube-vip
+k8s_cluster_vip_group: pveprod-07-04:kube-vip
+k8s_cluster_kubelet_patch_dir: /etc/kubernetes/patches
+k8s_cluster_storage_taint: node-role.kubernetes.io/storage
+k8s_cluster_ceph_fsid: 15168de2-e8b0-11f1-ad19-bc2411da042e
+k8s_cluster_uid_pattern: '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
+k8s_cluster_expected_roles:
+  control_plane: [cp01, cp02, cp03]
+  infra_nodes: [infra01, infra02]
+  storage_nodes: [storage01, storage02, storage03]
+  worker_nodes: [worker01, worker02]
+k8s_cluster_expected_hosts:
+  admin: 15
+  cp01: 101
+  cp02: 102
+  cp03: 103
+  infra01: 104
+  infra02: 105
+  storage01: 106
+  storage02: 107
+  storage03: 108
+  worker01: 109
+  worker02: 110
+k8s_cluster_kubectl_local:
+  - kubectl
+  - "--kubeconfig={{ k8s_cluster_cp_kubeconfig }}"
+  - "--server=https://{{ ansible_host }}:6443"
+  - --request-timeout=10s
+k8s_cluster_kubectl_vip:
+  - kubectl
+  - "--kubeconfig={{ k8s_cluster_cp_kubeconfig }}"
+  - --request-timeout=10s
+k8s_cluster_core_material_hash: >-
+  {{ {'kubernetes_version': pveprod_0704_kubernetes_version, 'kubeadm_images': pveprod_0704_kubeadm_images,
+  'image_repository': pveprod_0704_kubeadm_image_repository, 'kube_vip_image': pveprod_0704_kube_vip_image}
+  | to_json(sort_keys=True) | hash('sha256') }}

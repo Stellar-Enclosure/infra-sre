@@ -1,0 +1,51 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: kube-vip
+  namespace: kube-system
+spec:
+  hostNetwork: true
+  hostAliases:
+    - ip: 127.0.0.1
+      hostnames: [kubernetes]
+  priorityClassName: system-node-critical
+  containers:
+    - name: kube-vip
+      image: {{ pveprod_0704_kube_vip_image }}
+      imagePullPolicy: IfNotPresent
+      args: [manager]
+      securityContext:
+        capabilities:
+          add: [NET_ADMIN, NET_RAW]
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          memory: 256Mi
+      env:
+        - {name: vip_arp, value: "true"}
+        - {name: vip_interface, value: "{{ ansible_facts.default_ipv4.interface }}"}
+        - {name: vip_nodename, value: "{{ inventory_hostname }}"}
+        - {name: vip_subnet, value: "32"}
+        - {name: port, value: "6443"}
+        - {name: cp_enable, value: "true"}
+        - {name: cp_namespace, value: kube-system}
+        - {name: svc_enable, value: "false"}
+        - {name: enable_node_labeling, value: "false"}
+        - {name: vip_preserve_on_leadership_loss, value: "false"}
+        - {name: vip_leaderelection, value: "true"}
+        - {name: vip_leasename, value: "kube-system/{{ k8s_cluster_vip_lease }}"}
+        - {name: vip_leaseduration, value: "15"}
+        - {name: vip_renewdeadline, value: "10"}
+        - {name: vip_retryperiod, value: "2"}
+        - {name: address, value: "{{ k8s_cluster_api_vip }}"}
+      volumeMounts:
+        - name: kubeconfig
+          mountPath: /etc/kubernetes/admin.conf
+          readOnly: true
+  volumes:
+    - name: kubeconfig
+      hostPath:
+        path: {{ k8s_cluster_vip_auth_path }}
+        type: File

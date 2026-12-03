@@ -1,0 +1,1019 @@
+# Source rules shared by Stage 12 and Stage 13 deployment entry points.
+groups:
+- name: cnpl.stage12.recording
+  interval: 15s
+  rules:
+  - record: cnpl_kube_pod_status_reason
+    expr: |-
+      max by (namespace, pod, uid, reason) (
+        label_replace(kube_pod_status_reason{job="kube-state-metrics",exported_namespace!=""}, "namespace", "$1", "exported_namespace", "(.+)")
+        or kube_pod_status_reason{job="kube-state-metrics",exported_namespace=""}
+      )
+    labels:
+      cluster: pveprod-07-04
+  - record: cnpl_kube_pod_status_phase
+    expr: |-
+      max by (namespace, pod, uid, phase) (
+        label_replace(kube_pod_status_phase{job="kube-state-metrics",exported_namespace!=""}, "namespace", "$1", "exported_namespace", "(.+)")
+        or kube_pod_status_phase{job="kube-state-metrics",exported_namespace=""}
+      )
+    labels:
+      cluster: pveprod-07-04
+  - record: cnpl_kube_pod_container_restarts_total
+    expr: |-
+      max by (namespace, pod, uid, container) (
+        label_replace(kube_pod_container_status_restarts_total{job="kube-state-metrics",exported_namespace!=""}, "namespace", "$1", "exported_namespace", "(.+)")
+        or kube_pod_container_status_restarts_total{job="kube-state-metrics",exported_namespace=""}
+      )
+    labels:
+      cluster: pveprod-07-04
+  - record: cnpl_kube_statefulset_replicas_ready
+    expr: |-
+      max by (namespace, statefulset) (
+        label_replace(kube_statefulset_status_replicas_ready{job="kube-state-metrics",exported_namespace!=""}, "namespace", "$1", "exported_namespace", "(.+)")
+        or kube_statefulset_status_replicas_ready{job="kube-state-metrics",exported_namespace=""}
+      )
+    labels:
+      cluster: pveprod-07-04
+  - record: cnpl_kube_pod_info
+    expr: |-
+      max by (namespace, pod, uid, node) (
+        label_replace(kube_pod_info{job="kube-state-metrics",exported_namespace!=""}, "namespace", "$1", "exported_namespace", "(.+)")
+        or kube_pod_info{job="kube-state-metrics",exported_namespace=""}
+      )
+    labels:
+      cluster: pveprod-07-04
+  - record: cnpl_kube_node_condition
+    expr: max by (node, condition, status) (kube_node_status_condition{job="kube-state-metrics"})
+    labels:
+      cluster: pveprod-07-04
+  - record: cnpl_node_filesystem_used_ratio
+    expr: (1 - node_filesystem_avail_bytes{job=~"node|stage12-host-os",fstype=~"ext[234]|xfs|btrfs|zfs",mountpoint!~"/(run|proc|sys|dev)(/.*)?"}
+      / node_filesystem_size_bytes{job=~"node|stage12-host-os",fstype=~"ext[234]|xfs|btrfs|zfs",mountpoint!~"/(run|proc|sys|dev)(/.*)?"})
+      and on(job,instance,device,fstype,mountpoint) (node_filesystem_readonly == 0)
+    labels:
+      cluster: pveprod-07-04
+  - record: cnpl_pg_connections_ratio
+    expr: sum by (namespace, cnpg_cluster) (cnpg_backends_total{job="cnpg-pgsql"}) / on (namespace, cnpg_cluster) max by (namespace,
+      cnpg_cluster) (cnpg_pg_settings_setting{job="cnpg-pgsql",name="max_connections"})
+    labels:
+      cluster: pveprod-07-04
+  - record: cnpl_pg_replication_lag_seconds
+    expr: max by (namespace, cnpg_cluster) (cnpg_pg_replication_lag{job="cnpg-pgsql"})
+    labels:
+      cluster: pveprod-07-04
+  - record: cnpl_pg_metrics_error
+    expr: max by (namespace, cnpg_cluster, pod) ({__name__=~"cnpg_(last_error|collector_last_collection_error)",job="cnpg"})
+    labels:
+      cluster: pveprod-07-04
+  - record: cnpl_demo_requests_2m
+    expr: sum by (namespace) (increase(http_server_requests_seconds_count{job="baseline-java",namespace=~"baseline-(test|prod)",uri!~"/actuator.*"}[2m]))
+    labels:
+      cluster: pveprod-07-04
+  - record: cnpl_demo_requests_5m
+    expr: sum by (namespace) (increase(http_server_requests_seconds_count{job="baseline-java",namespace=~"baseline-(test|prod)",uri!~"/actuator.*"}[5m]))
+    labels:
+      cluster: pveprod-07-04
+  - record: cnpl_demo_5xx_ratio_2m
+    expr: (sum by (namespace) (increase(http_server_requests_seconds_count{job="baseline-java",namespace=~"baseline-(test|prod)",uri!~"/actuator.*",status=~"5.."}[2m]))
+      or on(namespace) (0 * cnpl_demo_requests_2m)) / on(namespace) cnpl_demo_requests_2m
+    labels:
+      cluster: pveprod-07-04
+  - record: cnpl_demo_p99_seconds_5m
+    expr: histogram_quantile(0.99, sum by (namespace, le) (rate(http_server_requests_seconds_bucket{job="baseline-java",namespace=~"baseline-(test|prod)",uri!~"/actuator.*"}[5m])))
+    labels:
+      cluster: pveprod-07-04
+- name: cnpl.stage12.nodes
+  rules:
+  - alert: KubernetesNodeNotReady
+    expr: cnpl_kube_node_condition{condition="Ready",status="true"} == 0
+    for: 3m
+    labels:
+      severity: critical
+      cluster: pveprod-07-04
+      component: node
+      env: platform
+    annotations:
+      summary: Kubernetes 节点 {{ $labels.node }} 未就绪
+      description: 节点连续 3 分钟未 Ready。先检查 kubelet、运行时和节点事件，确认节点恢复后再恢复调度。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-cluster/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=KubernetesNodeNotReady
+    keep_firing_for: 2m
+  - alert: NodeCPUHigh
+    expr: (1 - avg without (cpu, mode) (rate(node_cpu_seconds_total{mode="idle"}[5m]))) > 0.85
+    for: 10m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: node
+      env: platform
+    annotations:
+      summary: 主机 {{ $labels.instance }} CPU 使用率超过 85%
+      description: CPU 使用率连续 10 分钟超过 85%，窗口为 5 分钟。按 node/instance 检查负载、容器 CPU 和限流。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-cluster/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=NodeCPUHigh
+    keep_firing_for: 2m
+  - alert: NodeMemoryHigh
+    expr: (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) > 0.85
+    for: 10m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: node
+      env: platform
+    annotations:
+      summary: 主机 {{ $labels.instance }} 内存使用率超过 85%
+      description: 可用内存比例连续 10 分钟低于 15%。检查工作集、OOM 与实际内存限制，按主机定位。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-cluster/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=NodeMemoryHigh
+    keep_firing_for: 2m
+  - alert: NodeDiskAlmostFull
+    expr: cnpl_node_filesystem_used_ratio > 0.85
+    for: 5m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: node
+      env: platform
+    annotations:
+      summary: '{{ $labels.instance }} {{ $labels.mountpoint }} 磁盘使用率超过 85%'
+      description: 可写物理文件系统连续 5 分钟使用超过 85%。核对 mountpoint、inode 与增长来源；自愈只允许四台 infra/worker 根分区的既定日志和缓存清理。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-cluster/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=NodeDiskAlmostFull
+    keep_firing_for: 2m
+  - alert: NodePermanentProblem
+    expr: max by (node, condition) (label_replace(problem_gauge{job="node-problem-detector"} == 1, "condition", "$1", "type",
+      "(.+)")) or max by (node, condition) (cnpl_kube_node_condition{condition=~"KernelDeadlock|ReadonlyFilesystem|FrequentKubeletRestart|FrequentContainerdRestart|ContainerRuntimeProblem",status="true"}
+      == 1)
+    for: 1m
+    labels:
+      severity: critical
+      cluster: pveprod-07-04
+      component: node
+      env: platform
+    annotations:
+      summary: NPD 持续报告 {{ $labels.condition }}
+      description: NPD 或节点 condition 持续 1 分钟报告永久问题，按 node 和 condition 合并。检查 journal、内核和运行时，人工确认有状态节点处置。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-cluster/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=NodePermanentProblem
+    keep_firing_for: 2m
+  - alert: NodeRuntimeProblem
+    expr: max by (node, reason) (increase(problem_counter{job="node-problem-detector",reason=~".*(Kernel|Containerd|Kubelet|CRI|TaskHung|OOMKilled|OutOfMemory|FilesystemError|FilesystemIsReadOnly).*"}[5m]))
+      > 0
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: node
+      env: platform
+    annotations:
+      summary: NPD 报告 {{ $labels.reason }}
+      description: 最近 5 分钟出现 NPD 运行时事件并持续可见 1 分钟，恢复缓冲 2 分钟。按 node/reason 查看事件和原始日志。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-cluster/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=NodeRuntimeProblem
+    for: 1m
+    keep_firing_for: 2m
+  - alert: EvictedPodAccumulation
+    expr: max by (namespace, pod) (cnpl_kube_pod_status_reason{reason="Evicted",namespace=~"baseline-(test|prod)"}) == 1
+    for: 5m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: node
+      env: '{{ if match ".*-test" $labels.namespace }}test{{ else if match ".*-prod" $labels.namespace }}prod{{ else }}platform{{
+        end }}'
+    annotations:
+      summary: '{{ $labels.namespace }}/{{ $labels.pod }} 已被驱逐'
+      description: Demo 命名空间存在终态 Evicted Pod 超过 5 分钟。核对驱逐原因，执行器仅可删除终态 Evicted Demo Pod。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-cluster/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=EvictedPodAccumulation
+    keep_firing_for: 2m
+  - alert: NodeFilesystemMetricsMissing
+    expr: max by (node, instance) (up{job="node"} == 1) unless on(instance) (node_filesystem_avail_bytes{job="node",mountpoint="/"}
+      and on(job,instance,device,fstype,mountpoint) (node_filesystem_size_bytes{job="node",mountpoint="/"} > 0) and on(job,instance,device,fstype,mountpoint)
+      node_filesystem_readonly{job="node",mountpoint="/"})
+    for: 3m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: node
+      env: platform
+    annotations:
+      summary: 节点 {{ $labels.node }} 根分区磁盘指标不完整
+      description: 节点抓取成功但根分区 avail/size/readonly 中至少一个指标缺失或 size 非正，持续 3 分钟。检查 textfile timer、采集文件；readonly=1 本身属于实际只读状态，由
+        NPD 与文件系统诊断排查。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-cluster/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=NodeFilesystemMetricsMissing
+    keep_firing_for: 2m
+- name: cnpl.stage12.collection
+  rules:
+  - alert: PlatformScrapeTargetDown
+    expr: |
+      count by (job) (
+        up{cluster="pveprod",job=~"alertmanager|apiserver|argo-rollouts|argocd|ceph-exporter|cilium|cilium-envoy|coredns|etcd|gitlab-runner|hubble|kube-controller-manager|kube-scheduler|kube-state-metrics|kubelet|kubelet-cadvisor|metallb-controller|metallb-speaker|node|node-problem-detector|prometheus"} == 0
+        or up{environment="pveprod",job=~"stage12-host-(gitlab|harbor|nexus|os)|stage12-pve|stage12-watchdog"} == 0
+      )
+    for: 10m
+    keep_firing_for: 2m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: observability
+      env: platform
+    annotations:
+      summary: '{{ $labels.job }} 指标采集持续失败'
+      description: '该采集任务持续 10 分钟存在抓取失败，值为当前失败目标数。查询 up{job="{{ $labels.job }}"} == 0 定位目标，再检查对应 Alloy 的抓取错误。'
+      value: '{{ printf "%.0f" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-cluster/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=PlatformScrapeTargetDown
+- name: cnpl.stage12.storage
+  rules:
+  - alert: CephHealthError
+    expr: max(ceph_health_status{job="ceph"}) >= 2
+    for: 2m
+    labels:
+      severity: critical
+      cluster: pveprod-07-04
+      component: ceph
+      env: platform
+    annotations:
+      summary: Ceph 持续 HEALTH_ERR
+      description: Ceph 连续 2 分钟 HEALTH_ERR。通过 ceph status/health detail 检查故障，优先处理 MON、OSD 或数据可用性。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-ceph/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=CephHealthError
+    keep_firing_for: 2m
+  - alert: CephHealthWarn
+    expr: max(ceph_health_status{job="ceph"}) == 1
+    for: 5m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: ceph
+      env: platform
+    annotations:
+      summary: Ceph 持续 HEALTH_WARN
+      description: Ceph 连续 5 分钟 HEALTH_WARN。查看 health detail 和集群大盘，严重健康状态会抑制本通知。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-ceph/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=CephHealthWarn
+    keep_firing_for: 2m
+  - alert: CephNearfull
+    expr: |-
+      max by (name) (ceph_health_detail{job="ceph",name=~"OSD_(NEARFULL|BACKFILLFULL|FULL)|POOL_(NEAR_?FULL|FULL)"}) == 1
+      or max(ceph_cluster_total_used_raw_bytes{job="ceph"}) / max(ceph_cluster_total_bytes{job="ceph"}) >= 0.85
+      or max by (ceph_daemon) (cnpl_ceph_osd_used_bytes / cnpl_ceph_osd_size_bytes) >= 0.85
+    for: 2m
+    labels:
+      severity: critical
+      cluster: pveprod-07-04
+      component: ceph
+      env: platform
+    annotations:
+      summary: Ceph OSD 或池 nearfull，或集群原始用量达到 85%
+      description: Ceph 报告 nearfull/full 或原始水位达到 85%。按 name/ceph_daemon 定位，核算恢复预留和池配额后安排容量。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-ceph/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=CephNearfull
+    keep_firing_for: 2m
+  - alert: CephMonQuorumDegraded
+    expr: sum(max by (ceph_daemon) (ceph_mon_quorum_status)) == 2
+    for: 2m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: ceph
+      env: platform
+    annotations:
+      summary: Ceph 法定人数只剩两个 MON
+      description: 三个 MON 中仅有两个在 quorum，持续 2 分钟。检查 MON 和互联，避免再维护一个 MON。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-ceph/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=CephMonQuorumDegraded
+    keep_firing_for: 2m
+  - alert: CephMonQuorumLost
+    expr: sum(max by (ceph_daemon) (ceph_mon_quorum_status{job="ceph"})) < 2
+    for: 2m
+    labels:
+      severity: critical
+      cluster: pveprod-07-04
+      component: ceph
+      env: platform
+    annotations:
+      summary: Ceph MON 法定人数不足或指标失联
+      description: 可采集的 MON quorum 票数连续 2 分钟少于两个。立即检查 ceph quorum_status，指标缺失单独报告。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-ceph/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=CephMonQuorumLost
+    keep_firing_for: 2m
+  - alert: CephOSDDown
+    expr: max by (ceph_daemon) (ceph_osd_up{job="ceph"}) == 0
+    for: 1m
+    labels:
+      severity: critical
+      cluster: pveprod-07-04
+      component: ceph
+      env: platform
+    annotations:
+      summary: Ceph {{ $labels.ceph_daemon }} 持续 down
+      description: 该 OSD 持续 down 1 分钟。核对对应宿主、OSD 服务与磁盘日志，避免自动变更 CRUSH 或 OSD 状态。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-ceph/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=CephOSDDown
+    keep_firing_for: 2m
+  - alert: CephActiveManagerMetricsUnavailable
+    expr: sum(cnpl_ceph_mgr_active{job="ceph"}) != 1 or absent(cnpl_ceph_mgr_active{job="ceph"})
+    for: 2m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: ceph
+      env: platform
+    annotations:
+      summary: Ceph 活跃 mgr 指标来源不可用或角色数量异常
+      description: 两台 mgr 中 active 角色不是恰好一个，或角色指标缺失，持续 2 分钟。检查 mgr 与 relay 抓取链。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-ceph/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=CephActiveManagerMetricsUnavailable
+    keep_firing_for: 2m
+  - alert: CephSlowOps
+    expr: max(ceph_healthcheck_slow_ops{job="ceph"}) > 0 or max(ceph_health_detail{job="ceph",name="SLOW_OPS"}) == 1
+    for: 3m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: ceph
+      env: platform
+    annotations:
+      summary: Ceph 持续报告慢操作
+      description: Ceph 慢操作持续 3 分钟。查看 health detail、OSD 延迟和设备压力。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-ceph/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=CephSlowOps
+    keep_firing_for: 2m
+  - alert: CephRGWHTTPSUnavailable
+    expr: max(cnpl_watchdog_probe_success{target="RGW"}) == 0
+    for: 2m
+    labels:
+      severity: critical
+      cluster: pveprod-07-04
+      component: ceph
+      env: platform
+    annotations:
+      summary: admin 无法通过严格 TLS 访问 Ceph RGW
+      description: admin 严格 TLS 探针连续 2 分钟无法访问 RGW。检查 DNS、TLS、入口和 RGW，探针指标缺失由采集可用性告警覆盖。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-ceph/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=CephRGWHTTPSUnavailable
+    keep_firing_for: 2m
+  - alert: CephRGWHighRequestFailureRatio
+    expr: |
+      (
+        sum(rate(ceph_rgw_failed_req{job="ceph-exporter"}[5m]))
+        / clamp_min(sum(rate(ceph_rgw_req{job="ceph-exporter"}[5m])), 0.000001)
+      ) > 0.05
+      and sum(increase(ceph_rgw_req{job="ceph-exporter"}[5m])) >= 20
+    for: 3m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: ceph
+      env: platform
+    annotations:
+      summary: Ceph RGW 请求失败比例超过 5%，含鉴权拒绝
+      description: 5 分钟请求量至少 20 且 RGW 原生失败比例超过 5%，持续 3 分钟。原生失败包含鉴权拒绝，结合 HTTP 状态、访问日志和授权演练记录判断影响。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-ceph/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=CephRGWHighRequestFailureRatio
+    keep_firing_for: 2m
+  - alert: CephFSMDSUnavailable
+    expr: |-
+      max by (name) (ceph_fs_metadata{job="ceph"} unless on (fs_id) ceph_mds_metadata{job="ceph",rank="0"})
+      or absent(ceph_fs_metadata{job="ceph",name="cnpl-cephfs"})
+      or max by (name) (ceph_health_detail{job="ceph",name=~"FS_(DEGRADED|WITH_FAILED_MDS|WITH_DAMAGED_MDS)|MDS_(ALL_DOWN|DAMAGED|FAILED|DEGRADED|SLOW_REQUEST)"}) == 1
+    for: 2m
+    labels:
+      severity: critical
+      cluster: pveprod-07-04
+      component: ceph
+      env: platform
+    annotations:
+      summary: CephFS 缺少 active MDS 或出现文件系统健康异常
+      description: CephFS 连续 2 分钟缺少 active MDS 或报告文件系统异常。核对 MDS rank、standby 和 fs status。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-ceph/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=CephFSMDSUnavailable
+    keep_firing_for: 2m
+  - alert: PVEThinPoolHigh
+    expr: pve_disk_usage_bytes{id=~"storage/[^/]+/local-lvm"} / pve_disk_size_bytes{id=~"storage/[^/]+/local-lvm"} > 0.85
+    for: 5m
+    labels:
+      severity: critical
+      cluster: pveprod-07-04
+      component: pve
+      env: platform
+    annotations:
+      summary: PVE local-lvm thin pool 数据水位超过 85%
+      description: local-lvm thin pool 原生已用字节/总字节连续 5 分钟超过 85%。与主机大盘同口径，核对数据水位和快照预留。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-hosts/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=PVEThinPoolHigh
+    keep_firing_for: 2m
+  - alert: PVEThinPoolMetadataHigh
+    expr: cnpl_pve_thin_pool_metadata_percent{pool="local-lvm"} > 85
+    for: 5m
+    labels:
+      severity: critical
+      cluster: pveprod-07-04
+      component: pve
+      env: platform
+    annotations:
+      summary: PVE local-lvm thin pool 元数据水位超过 85%
+      description: local-lvm thin pool 元数据水位连续 5 分钟超过 85%，单位为百分比。检查 lvs data_percent/metadata_percent。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-hosts/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=PVEThinPoolMetadataHigh
+    keep_firing_for: 2m
+  - alert: CephClusterMetricsUnavailable
+    expr: absent(ceph_health_status{job="ceph"}) or absent(ceph_mon_quorum_status{job="ceph"}) or absent(cnpl_watchdog_probe_success{target="RGW"})
+    for: 2m
+    labels:
+      severity: critical
+      cluster: pveprod-07-04
+      component: ceph
+      env: platform
+    annotations:
+      summary: Ceph 健康、quorum 或 RGW 探针指标缺失
+      description: 关键 Ceph 信号连续 2 分钟缺失。检查 Alloy、mgr/relay、admin 探针和 remote-write，指标缺失与存储故障分开排查。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-ceph/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=CephClusterMetricsUnavailable
+    keep_firing_for: 2m
+- name: cnpl.stage12.data
+  rules:
+  - alert: PostgresReplicationLag
+    expr: cnpl_pg_replication_lag_seconds > 30
+    for: 5m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: postgres
+      env: '{{ if match ".*-test" $labels.namespace }}test{{ else if match ".*-prod" $labels.namespace }}prod{{ else }}platform{{
+        end }}'
+    annotations:
+      summary: PostgreSQL {{ $labels.namespace }}/{{ $labels.cnpg_cluster }} 复制延迟超过 30 秒
+      description: 固定读取 cnpg-pgsql 主库观测的最大 replay lag，持续 5 分钟。检查 streaming 副本数量与网络/WAL 回放，不能只依据 lag=0 判断副本存在。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-data/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=PostgresReplicationLag
+    keep_firing_for: 2m
+  - alert: PostgresWALArchiveFailure
+    expr: max by (namespace, cnpg_cluster) (increase(cnpg_pg_stat_archiver_failed_count{job="cnpg-pgsql"}[10m])) > 0
+    labels:
+      severity: '{{ if match ".*-test" $labels.namespace }}warning{{ else }}critical{{ end }}'
+      cluster: pveprod-07-04
+      component: postgres
+      env: '{{ if match ".*-test" $labels.namespace }}test{{ else if match ".*-prod" $labels.namespace }}prod{{ else }}platform{{
+        end }}'
+    annotations:
+      summary: PostgreSQL {{ $labels.namespace }}/{{ $labels.cnpg_cluster }} WAL 归档出现失败
+      description: 主库归档失败计数在 10 分钟内增加，持续确认 2 分钟。检查 Barman 插件、S3、凭据和归档日志；重试成功后等待观测窗口收敛。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-data/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=PostgresWALArchiveFailure
+    for: 2m
+    keep_firing_for: 2m
+  - alert: PostgresConnectionsHigh
+    expr: cnpl_pg_connections_ratio > 0.85
+    for: 5m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: postgres
+      env: '{{ if match ".*-test" $labels.namespace }}test{{ else if match ".*-prod" $labels.namespace }}prod{{ else }}platform{{
+        end }}'
+    annotations:
+      summary: PostgreSQL {{ $labels.namespace }}/{{ $labels.cnpg_cluster }} 连接占用超过 85%
+      description: cnpg-pgsql 主库 client backend/max_connections 按 namespace、cnpg_cluster 联结，连续 5 分钟超过 85%。检查连接池、慢事务和连接泄漏。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-data/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=PostgresConnectionsHigh
+    keep_firing_for: 2m
+  - alert: PostgresMetricsCollectionError
+    expr: cnpl_pg_metrics_error > 0
+    for: 5m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: postgres
+      env: '{{ if match ".*-test" $labels.namespace }}test{{ else if match ".*-prod" $labels.namespace }}prod{{ else }}platform{{
+        end }}'
+    annotations:
+      summary: PostgreSQL {{ $labels.namespace }}/{{ $labels.pod }} 指标端点报告查询错误
+      description: 原生 CNPG 指标端点持续 5 分钟报告查询或内置采集错误，按 namespace/cnpg_cluster/pod 合并。查看 cnpg_errors_total 的 errorUserQueries
+        与 Pod 日志，核实 CONNECT 权限、查询和备库适用范围。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-data/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=PostgresMetricsCollectionError
+    keep_firing_for: 2m
+  - alert: RedisClusterSlotsMissing
+    expr: |-
+      min by (namespace, redis_cluster) (redis_cluster_slots_ok{job="redis"}) < 16384
+      or min by (namespace, redis_cluster) (redis_cluster_state{job="redis"}) == 0
+    for: 2m
+    labels:
+      severity: '{{ if match ".*-test" $labels.namespace }}warning{{ else }}critical{{ end }}'
+      cluster: pveprod-07-04
+      component: redis
+      env: '{{ if match ".*-test" $labels.namespace }}test{{ else if match ".*-prod" $labels.namespace }}prod{{ else }}platform{{
+        end }}'
+    annotations:
+      summary: Redis {{ $labels.namespace }}/{{ $labels.redis_cluster }} 槽位或集群状态异常
+      description: 受控 Redis observer 发现槽位不足 16384 或 cluster_state 不正常，持续 2 分钟。检查各节点、复制和槽位，指标失联由采集可用性单独报告。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-data/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=RedisClusterSlotsMissing
+    keep_firing_for: 2m
+  - alert: RedisEvictions
+    expr: sum by (namespace, redis_cluster) (increase(redis_evicted_keys_total{job="redis"}[10m])) > 0
+    for: 1m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: redis
+      env: '{{ if match ".*-test" $labels.namespace }}test{{ else if match ".*-prod" $labels.namespace }}prod{{ else }}platform{{
+        end }}'
+    annotations:
+      summary: Redis {{ $labels.namespace }}/{{ $labels.redis_cluster }} 发生键驱逐
+      description: 受控数据 Redis 在最近 10 分钟发生驱逐，持续确认 1 分钟。检查 maxmemory、使用率和淘汰策略，GitLab 内部 Redis 独立呈现。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-data/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=RedisEvictions
+    keep_firing_for: 2m
+  - alert: RabbitMQReplicaQuorumRisk
+    expr: cnpl_kube_statefulset_replicas_ready{statefulset=~"rabbitmq-.*-server",namespace=~"data-(test|prod)"} < 2
+    for: 2m
+    labels:
+      severity: '{{ if match ".*-test" $labels.namespace }}warning{{ else }}critical{{ end }}'
+      cluster: pveprod-07-04
+      component: rabbitmq
+      env: '{{ if match ".*-test" $labels.namespace }}test{{ else if match ".*-prod" $labels.namespace }}prod{{ else }}platform{{
+        end }}'
+    annotations:
+      summary: RabbitMQ {{ $labels.namespace }}/{{ $labels.statefulset }} 可用副本少于两个
+      description: 规范化后的工作负载命名空间内，RabbitMQ StatefulSet Ready 连续 2 分钟少于两个。检查三成员 quorum 的在线数及 Pod 事件。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-data/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=RabbitMQReplicaQuorumRisk
+    keep_firing_for: 2m
+  - alert: RabbitMQQuorumCommitLag
+    expr: max by (namespace, pod, vhost, queue) (rabbitmq_detailed_raft_last_written_index{job="rabbitmq"} - rabbitmq_detailed_raft_commit_index{job="rabbitmq"})
+      > 100
+    for: 2m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: rabbitmq
+      env: '{{ if match ".*-test" $labels.namespace }}test{{ else if match ".*-prod" $labels.namespace }}prod{{ else }}platform{{
+        end }}'
+    annotations:
+      summary: RabbitMQ {{ $labels.namespace }}/{{ $labels.pod }} Raft 待提交日志超过 100 条
+      description: 同一 broker/queue 的 Raft written 与 commit 差值持续 2 分钟超过 100。空 queue 表示 broker 级 Raft 系统，结合 quorum 成员和磁盘延迟定位。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-data/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=RabbitMQQuorumCommitLag
+    keep_firing_for: 2m
+  - alert: RabbitMQQueueBacklog
+    expr: max by (namespace, vhost, queue) (rabbitmq_detailed_queue_messages_ready{job="rabbitmq",queue!~"(?i).*(dlq|dead).*"})
+      > 500
+    for: 5m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: rabbitmq
+      env: '{{ if match ".*-test" $labels.namespace }}test{{ else if match ".*-prod" $labels.namespace }}prod{{ else }}platform{{
+        end }}'
+    annotations:
+      summary: RabbitMQ {{ $labels.vhost }}/{{ $labels.queue }} 待消费消息超过 500 条
+      description: 主队列待消费数连续 5 分钟超过 500。按 namespace/vhost/queue 排查消费者、流量和背压，保持消息确认语义。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-data/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=RabbitMQQueueBacklog
+    keep_firing_for: 2m
+  - alert: RabbitMQDLQBacklog
+    expr: max by (namespace, vhost, queue) (rabbitmq_detailed_queue_messages{job="rabbitmq",queue=~"(?i).*(dlq|dead).*"})
+      > 0
+    for: 3m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: rabbitmq
+      env: '{{ if match ".*-test" $labels.namespace }}test{{ else if match ".*-prod" $labels.namespace }}prod{{ else }}platform{{
+        end }}'
+    annotations:
+      summary: RabbitMQ {{ $labels.vhost }}/{{ $labels.queue }} 死信队列持续积压
+      description: 死信队列 ready+unacked 总量持续非空 3 分钟。包含已确认遗留的演练样本可能性，诊断动作只读；逐条核实事件 ID 并另行审批 ACK，禁止自动 purge。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-data/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=RabbitMQDLQBacklog
+    keep_firing_for: 2m
+  - alert: PostgresWALArchiveBacklog
+    expr: max by (namespace, cnpg_cluster) (cnpg_collector_pg_wal_archive_status{job="cnpg",value="ready"}) > 8
+    for: 5m
+    labels:
+      severity: '{{ if match ".*-test" $labels.namespace }}warning{{ else }}critical{{ end }}'
+      cluster: pveprod-07-04
+      component: postgres
+      env: '{{ if match ".*-test" $labels.namespace }}test{{ else if match ".*-prod" $labels.namespace }}prod{{ else }}platform{{
+        end }}'
+    annotations:
+      summary: PostgreSQL {{ $labels.namespace }}/{{ $labels.cnpg_cluster }} WAL 待归档超过 8 个
+      description: 原生 CNPG .ready WAL 文件数持续 5 分钟大于 8。查看归档 throughput、S3 可达性与 Barman 日志。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-data/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=PostgresWALArchiveBacklog
+    keep_firing_for: 2m
+  - alert: PostgresBackupFailed
+    expr: max by (namespace, cnpg_cluster) ((barman_cloud_cloudnative_pg_io_last_failed_backup_timestamp{job="cnpg"} > barman_cloud_cloudnative_pg_io_last_available_backup_timestamp{job="cnpg"})
+      and (time() - barman_cloud_cloudnative_pg_io_last_failed_backup_timestamp{job="cnpg"} < 3600))
+    for: 2m
+    labels:
+      severity: '{{ if match ".*-test" $labels.namespace }}warning{{ else }}critical{{ end }}'
+      cluster: pveprod-07-04
+      component: postgres
+      env: '{{ if match ".*-test" $labels.namespace }}test{{ else if match ".*-prod" $labels.namespace }}prod{{ else }}platform{{
+        end }}'
+    annotations:
+      summary: PostgreSQL {{ $labels.namespace }}/{{ $labels.cnpg_cluster }} 最近备份失败
+      description: 一小时内最近失败备份晚于最近成功备份，持续确认 2 分钟。查看 ScheduledBackup、Backup 和 Barman 插件日志，核实可恢复的最新备份。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-data/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=PostgresBackupFailed
+    keep_firing_for: 2m
+  - alert: PostgresMetricsUnavailable
+    expr: label_replace(max by (namespace, pod) (cnpl_kube_pod_info{namespace=~"data-(test|prod)",pod=~"pg-(test|app|platform)-[0-9]+"})
+      unless on(namespace,pod) (max by(namespace,pod) (up{job="cnpg"}) == 1), "cnpg_cluster", "$1", "pod", "(.+)-[0-9]+")
+    for: 3m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: postgres
+      env: '{{ if match ".*-test" $labels.namespace }}test{{ else if match ".*-prod" $labels.namespace }}prod{{ else }}platform{{
+        end }}'
+    annotations:
+      summary: PostgreSQL {{ $labels.namespace }}/{{ $labels.pod }} 指标端点不可用
+      description: 存在 PG 实例 Pod，但原生 CNPG 端点连续 3 分钟未成功抓取。检查 Pod、网络、TLS、scrape 和 Alloy，采集查询错误独立报告。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-data/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=PostgresMetricsUnavailable
+    keep_firing_for: 2m
+  - alert: RabbitMQDeadLettersNew
+    expr: sum by (namespace) (increase(rabbitmq_global_messages_dead_lettered_confirmed_total{job="rabbitmq",scrape_endpoint="summary",queue_type="rabbit_quorum_queue",dead_letter_strategy="at_least_once"}[5m]))
+      > 0
+    for: 1m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: rabbitmq
+      env: '{{ if match ".*-test" $labels.namespace }}test{{ else if match ".*-prod" $labels.namespace }}prod{{ else }}platform{{
+        end }}'
+    annotations:
+      summary: RabbitMQ {{ $labels.namespace }} 新增确认转送的死信
+      description: 最近 5 分钟 quorum at-least-once 死信确认计数增加，持续确认 1 分钟。指标为 broker 环境级，逐队列积压另表呈现；结合演练/业务日志定位，禁止根据队列净增长推断全部入队量。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-data/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=RabbitMQDeadLettersNew
+    keep_firing_for: 2m
+  - alert: DataMetricsUnavailable
+    expr: max by (job, namespace) (up{job=~"cnpg-pgsql|rabbitmq|redis"} == 0)
+    for: 3m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: '{{ if eq $labels.job "rabbitmq" }}rabbitmq{{ else if eq $labels.job "redis" }}redis{{ else }}postgres{{
+        end }}'
+      env: '{{ if match ".*-test" $labels.namespace }}test{{ else if match ".*-prod" $labels.namespace }}prod{{ else }}platform{{
+        end }}'
+    annotations:
+      summary: 数据采集 {{ $labels.job }} {{ $labels.namespace }} 抓取失败
+      description: 已登记的数据服务采集目标连续 3 分钟失败。检查 scrape、网络和 exporter；业务健康通过独立指标确认。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-data/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=DataMetricsUnavailable
+    keep_firing_for: 2m
+- name: cnpl.stage12.delivery
+  rules:
+  - alert: BaselineHTTP5xxSLO
+    expr: (cnpl_demo_5xx_ratio_2m > 0.01) and on (namespace) (cnpl_demo_requests_2m >= 100)
+    for: 1m
+    labels:
+      severity: '{{ if match ".*-test" $labels.namespace }}warning{{ else }}critical{{ end }}'
+      cluster: pveprod-07-04
+      component: delivery
+      env: '{{ if match ".*-test" $labels.namespace }}test{{ else if match ".*-prod" $labels.namespace }}prod{{ else }}platform{{
+        end }}'
+    annotations:
+      summary: '{{ $labels.namespace }} Demo 5xx 比例超过 1%'
+      description: 2 分钟至少 100 个非 actuator 请求，5xx 比例连续 1 分钟超过 1%；恢复缓冲 2 分钟。金丝雀 AnalysisTemplate 使用自身发布门禁，查看服务请求和发布记录。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-delivery/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=BaselineHTTP5xxSLO
+    keep_firing_for: 2m
+  - alert: BaselineHTTPP99SLO
+    expr: (cnpl_demo_p99_seconds_5m > 0.5) and on (namespace) (cnpl_demo_requests_5m >= 100)
+    for: 2m
+    labels:
+      severity: '{{ if match ".*-test" $labels.namespace }}warning{{ else }}critical{{ end }}'
+      cluster: pveprod-07-04
+      component: delivery
+      env: '{{ if match ".*-test" $labels.namespace }}test{{ else if match ".*-prod" $labels.namespace }}prod{{ else }}platform{{
+        end }}'
+    annotations:
+      summary: '{{ $labels.namespace }} Demo P99 超过 500 ms'
+      description: 5 分钟至少 100 个非 actuator 请求，窗口 P99 连续 2 分钟超过 500 ms；恢复缓冲 2 分钟。样本不足时大盘显示无足够流量，使用 Exemplar/Tempo 定位慢请求。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-delivery/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=BaselineHTTPP99SLO
+    keep_firing_for: 2m
+  - alert: ArgoCDApplicationOutOfSync
+    expr: max by (namespace, name) (label_replace(argocd_app_info{job="argocd",sync_status="OutOfSync",name=~"baseline-.*"},
+      "namespace", "$1", "dest_namespace", "(.+)")) == 1
+    for: 5m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: delivery
+      env: '{{ if match ".*-test" $labels.namespace }}test{{ else if match ".*-prod" $labels.namespace }}prod{{ else }}platform{{
+        end }}'
+    annotations:
+      summary: Argo CD 应用 {{ $labels.name }} 持续失步
+      description: Demo Application 持续 5 分钟 OutOfSync，namespace 使用目标 dest_namespace。查看 Argo CD diff、同步错误和最近提交，数据平台控制权继续归 Stage
+        10。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-delivery/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=ArgoCDApplicationOutOfSync
+    keep_firing_for: 2m
+  - alert: BaselineRolloutAnalysisFailed
+    expr: |
+      max by (namespace, name) (
+        rollout_info{namespace="baseline-prod",phase=~"Degraded|Abort|Aborted"}
+        or label_replace(rollout_info{exported_namespace="baseline-prod",phase=~"Degraded|Abort|Aborted"},
+          "namespace", "$1", "exported_namespace", "(.+)")
+      ) == 1
+    labels:
+      severity: '{{ if match ".*-test" $labels.namespace }}warning{{ else }}critical{{ end }}'
+      cluster: pveprod-07-04
+      component: delivery
+      env: '{{ if match ".*-test" $labels.namespace }}test{{ else if match ".*-prod" $labels.namespace }}prod{{ else }}platform{{
+        end }}'
+    annotations:
+      summary: Argo Rollouts {{ $labels.name }} 自动中止或进入降级状态
+      description: 生产 Demo Rollout 连续 30 秒处于 Degraded/Abort/Aborted。查看 AnalysisRun 和路由权重，通知规则独立于金丝雀自动 abort 判定。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-delivery/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=BaselineRolloutAnalysisFailed
+    for: 30s
+    keep_firing_for: 2m
+- name: cnpl.stage12.watchdog
+  rules:
+  - alert: Watchdog
+    expr: vector(1)
+    labels:
+      severity: none
+      cluster: pveprod-07-04
+      component: watchdog
+      env: platform
+    annotations:
+      summary: Prometheus → Alertmanager → admin 心跳
+      description: 固定 firing 心跳，每分钟经 Alertmanager 到 admin；不直接发送 Telegram。admin 超时 180 秒独立告警。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-overview/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=Watchdog
+  - alert: Stage12TelegramAcceptance
+    expr: vector(0) > 0
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: watchdog
+      env: platform
+    annotations:
+      summary: 第 12 阶段 Telegram 告警及恢复验收
+      description: 专用、默认关闭的 Telegram 验收规则，仅在受控测试期间触发与恢复。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-overview/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=Stage12TelegramAcceptance
+- name: cnpl.stage12.certificates
+  rules:
+  - alert: PlatformTLSCertificateExpiring
+    expr: (cnpl_tls_certificate_remaining_days < 30) and (cnpl_tls_certificate_remaining_days >= 7)
+    for: 10m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: tls
+      env: platform
+    annotations:
+      summary: '{{ $labels.target }} TLS 证书有效期少于 30 天'
+      description: 严格 TLS 探针证书剩余 7 至 30 天持续 10 分钟。按 target 检查证书链和轮换流程。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-hosts/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=PlatformTLSCertificateExpiring
+    keep_firing_for: 2m
+  - alert: PlatformTLSCertificateCritical
+    expr: cnpl_tls_certificate_remaining_days < 7
+    for: 5m
+    labels:
+      severity: critical
+      cluster: pveprod-07-04
+      component: tls
+      env: platform
+    annotations:
+      summary: '{{ $labels.target }} TLS 证书有效期少于 7 天'
+      description: 严格 TLS 探针证书剩余少于 7 天持续 5 分钟。按 target 安排证书轮换并验证 hostname/CA。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-hosts/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=PlatformTLSCertificateCritical
+    keep_firing_for: 2m
+  - alert: PlatformTLSProbeFailed
+    expr: cnpl_tls_probe_success == 0
+    for: 5m
+    labels:
+      severity: critical
+      cluster: pveprod-07-04
+      component: tls
+      env: platform
+    annotations:
+      summary: '{{ $labels.target }} 无法完成严格 TLS 握手'
+      description: 严格 TLS 握手连续 5 分钟失败。按 target 检查 DNS、入口、CA 和证书链，先恢复可验证的连接。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-hosts/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=PlatformTLSProbeFailed
+    keep_firing_for: 2m
+- name: stellar.enclosure.test
+  rules:
+  - record: cnpl_stellar_test_http_requests_2m
+    expr: |
+      sum by (namespace, app) (increase(http_server_requests_seconds_count{job="stellar-enclosure-test",namespace=~"stellar-(platform|system|permission|apps)-test",uri!~"/actuator.*"}[2m]))
+  - record: cnpl_stellar_test_http_latency_bucket_increase_5m
+    expr: |
+      sum by (namespace, app, le) (
+        increase(http_server_requests_seconds_bucket{job="stellar-enclosure-test",namespace=~"stellar-(platform|system|permission|apps)-test",uri!~"/actuator.*"}[5m])
+      )
+      or on (namespace, app)
+      sum by (namespace, app, le) (
+        sum by (service, le) (
+          increase(traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name=~"http .*",span_name!~".*actuator.*",service=~"stellar-enclosure-tianshu-admin|tianquan-shoubing-admin|tianquan-jianshen-admin|stellar-enclosure-yuheng-admin|stellar-enclosure-model-access-service|stellar-enclosure-mcp-access-service|stellar-enclosure-yaoguang-admin|tianji-agent-server|tianji-process-server"}[5m])
+        ) * on (service) group_left (namespace, app) (
+          label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="tianshu-admin"}) == 1, "service", "stellar-enclosure-tianshu-admin", "app", ".+")
+          or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="tianquan-shoubing"}) == 1, "service", "tianquan-shoubing-admin", "app", ".+")
+          or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="tianquan-jianshen"}) == 1, "service", "tianquan-jianshen-admin", "app", ".+")
+          or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="yuheng-admin"}) == 1, "service", "stellar-enclosure-yuheng-admin", "app", ".+")
+          or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="model-access-service"}) == 1, "service", "stellar-enclosure-model-access-service", "app", ".+")
+          or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="mcp-access-service"}) == 1, "service", "stellar-enclosure-mcp-access-service", "app", ".+")
+          or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="yaoguang"}) == 1, "service", "stellar-enclosure-yaoguang-admin", "app", ".+")
+          or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="tianji-agent-api"}) == 1, "service", "tianji-agent-server", "app", ".+")
+          or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="tianji-process-api"}) == 1, "service", "tianji-process-server", "app", ".+")
+        )
+      )
+  - alert: StellarTestHTTP5xxHigh
+    expr: |
+      (
+        sum by (namespace, app) (increase(http_server_requests_seconds_count{job="stellar-enclosure-test",namespace=~"stellar-(platform|system|permission|apps)-test",uri!~"/actuator.*",status=~"5.."}[2m]))
+        / on (namespace, app)
+        cnpl_stellar_test_http_requests_2m
+      ) > 0.02
+      and on (namespace, app) cnpl_stellar_test_http_requests_2m >= 50
+    for: 2m
+    keep_firing_for: 2m
+    labels:
+      severity: '{{ if ge $value 0.10 }}critical{{ else }}warning{{ end }}'
+      cluster: pveprod-07-04
+      component: stellar-enclosure
+      env: test
+    annotations:
+      summary: 星垣测试 {{ $labels.app }} HTTP 5xx 比例超过 2%
+      description: 最近 2 分钟至少有 50 个业务请求，且 5xx 比例连续 2 分钟超过 2%，达到 10% 时为 critical。按服务查看响应码、日志和对应链路。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-stellar-test/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=StellarTestHTTP5xxHigh
+  - alert: StellarTestHTTPP99High
+    expr: |
+      histogram_quantile(0.99, cnpl_stellar_test_http_latency_bucket_increase_5m) > 1
+      and on (namespace, app) cnpl_stellar_test_http_latency_bucket_increase_5m{le="+Inf"} >= 100
+    for: 3m
+    keep_firing_for: 2m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: stellar-enclosure
+      env: test
+    annotations:
+      summary: 星垣测试 {{ $labels.app }} HTTP P99 超过 1 秒
+      description: 最近 5 分钟同一直方图至少有 100 个业务 HTTP 样本，且 P99 连续 3 分钟超过 1 秒。优先 Micrometer，缺失时用 Tempo HTTP SERVER 秒级直方图。按服务检查请求路径和下游耗时。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-stellar-test/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=StellarTestHTTPP99High
+  - alert: StellarTestPodCrashLoopOrNotReady
+    expr: |
+      (
+        max by (namespace, pod, uid) (
+          label_replace(kube_pod_status_ready{job="kube-state-metrics",exported_namespace=~"stellar-(platform|system|permission|apps|web)-test",condition="true"}, "namespace", "$1", "exported_namespace", "(.+)")
+          or kube_pod_status_ready{job="kube-state-metrics",namespace=~"stellar-(platform|system|permission|apps|web)-test",exported_namespace="",condition="true"}
+        ) == 0
+        or max by (namespace, pod, uid) (
+          increase(cnpl_kube_pod_container_restarts_total{namespace=~"stellar-(platform|system|permission|apps|web)-test"}[5m])
+        ) >= 2
+      ) and on (namespace, pod, uid) max by (namespace, pod, uid) (
+        label_replace(kube_pod_owner{job="kube-state-metrics",exported_namespace=~"stellar-(platform|system|permission|apps|web)-test",owner_kind="ReplicaSet",owner_is_controller="true"}, "namespace", "$1", "exported_namespace", "(.+)")
+        or kube_pod_owner{job="kube-state-metrics",namespace=~"stellar-(platform|system|permission|apps|web)-test",exported_namespace="",owner_kind="ReplicaSet",owner_is_controller="true"}
+      )
+    for: 3m
+    keep_firing_for: 2m
+    labels:
+      severity: critical
+      cluster: pveprod-07-04
+      component: stellar-enclosure
+      env: test
+    annotations:
+      summary: 星垣测试 Pod {{ $labels.pod }} 未就绪或频繁重启
+      description: ReplicaSet Pod 连续 3 分钟未 Ready，或最近 5 分钟重启次数达到 2 次且该条件持续 3 分钟。检查 Pod 事件、探针和上一次退出日志。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-stellar-test/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=StellarTestPodCrashLoopOrNotReady
+  - alert: StellarTestJVMHeapHigh
+    expr: |
+      (
+        sum by (namespace, app, pod) (jvm_memory_used_bytes{job="stellar-enclosure-test",namespace=~"stellar-(platform|system|permission|apps)-test",area="heap",id=~"(?i).*(old|tenured).*"})
+        / sum by (namespace, app, pod) (jvm_memory_max_bytes{job="stellar-enclosure-test",namespace=~"stellar-(platform|system|permission|apps)-test",area="heap",id=~"(?i).*(old|tenured).*"} > 0)
+      ) > 0.85
+    for: 5m
+    keep_firing_for: 2m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: stellar-enclosure
+      env: test
+    annotations:
+      summary: 星垣测试 {{ $labels.pod }} JVM 老年代使用率超过 85%
+      description: JVM 老年代已用与最大字节比率持续 5 分钟超过 85%。检查堆、GC 暂停及容器内存。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-stellar-test/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=StellarTestJVMHeapHigh
+  - alert: StellarTestHikariPoolExhausted
+    expr: max by (namespace, app, pod, pool) (hikaricp_connections_pending{job="stellar-enclosure-test",namespace=~"stellar-(platform|system|permission|apps)-test"}) > 0
+    for: 2m
+    keep_firing_for: 2m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: stellar-enclosure
+      env: test
+    annotations:
+      summary: 星垣测试 {{ $labels.pod }} HikariCP 有连接等待
+      description: 连接池连续 2 分钟存在等待获取 JDBC 连接的线程。检查池上限、长事务及 pg-test 连接占比。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-stellar-test/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=StellarTestHikariPoolExhausted
+  - alert: StellarTestFlywayJobFailed
+    expr: |
+      max by (namespace, job_name) (
+        label_replace(kube_job_failed{job="kube-state-metrics",exported_namespace=~"stellar-(platform|permission|apps)-test",job_name=~"(tianshu|shoubing|jianshen|yuheng|yaoguang|tianji)-migrate",condition="true"}, "namespace", "$1", "exported_namespace", "(.+)")
+        or kube_job_failed{job="kube-state-metrics",namespace=~"stellar-(platform|permission|apps)-test",exported_namespace="",job_name=~"(tianshu|shoubing|jianshen|yuheng|yaoguang|tianji)-migrate",condition="true"}
+      ) == 1
+    labels:
+      severity: critical
+      cluster: pveprod-07-04
+      component: stellar-enclosure
+      env: test
+    annotations:
+      summary: 星垣测试 PreSync 迁移 {{ $labels.job_name }} 失败
+      description: 指定迁移 Job 进入 Failed 终态。检查 Argo CD Hook 及迁移容器日志，确认迁移历史后再重试。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-stellar-test/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=StellarTestFlywayJobFailed
+  - alert: StellarTestArgoCDOutOfSync
+    expr: |
+      max by (namespace, name) (label_replace(
+        argocd_app_info{job="argocd",namespace="argocd",name=~"stellar-test-(shared|wave-a|wave-b|wave-c)",dest_namespace=~"stellar-(platform|system|permission|apps|web)-test",sync_status="OutOfSync"},
+        "namespace", "$1", "dest_namespace", "(.+)"
+      )) == 1
+    for: 5m
+    keep_firing_for: 2m
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: stellar-enclosure
+      env: test
+    annotations:
+      summary: 星垣测试 Argo CD 应用 {{ $labels.name }} 持续失步
+      description: 测试应用 OutOfSync 连续 5 分钟。检查应用 diff、Hook、同步错误和最近提交。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-stellar-test/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=StellarTestArgoCDOutOfSync

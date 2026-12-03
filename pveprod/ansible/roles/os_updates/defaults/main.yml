@@ -1,0 +1,5 @@
+---
+os_updates_packages:
+  - "*"
+os_updates_apply: false
+os_updates_security_only: false

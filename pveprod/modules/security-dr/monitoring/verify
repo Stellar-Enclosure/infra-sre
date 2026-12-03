@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Verify the four recovery rules and current metrics through the Stage 12 endpoint."""
+import json
+from pathlib import Path
+import ssl
+from urllib.parse import urlencode
+from urllib.request import urlopen
+
+
+BASE = "https://prometheus.k8s.internal.egon.top"
+TLS = ssl.create_default_context(cafile=str(Path.home() / ".cnpl-pki/root/ca.crt"))
+RULES = {"Stage13DRBackupFailed", "Stage13DRBackupStale", "Stage13VeleroBackupFailed", "Stage13VeleroBackupStale"}
+QUERIES = {
+    "dr_age_seconds": "time() - max(cnpl_stage13_dr_backup_last_success_timestamp_seconds)",
+    "dr_failed": "max(cnpl_stage13_dr_backup_last_run_failed)",
+    "dr_duration_seconds": "max(cnpl_stage13_dr_backup_duration_seconds)",
+    "dr_size_bytes": "max(cnpl_stage13_dr_backup_size_bytes)",
+    "velero_age_seconds": "time() - max(cnpl_stage13_velero_last_verified_timestamp_seconds)",
+    "velero_retention": "max(cnpl_stage13_velero_retention_success)",
+    "velero_controller": 'max(up{job="velero"})',
+}
+
+
+def get(path):
+    with urlopen(BASE + path, context=TLS, timeout=8) as response:
+        document = json.load(response)
+    if document["status"] != "success":
+        raise RuntimeError("Prometheus query failed")
+    return document["data"]
+
+
+def main():
+    group, = [entry for entry in get("/api/v1/rules")["groups"]
+              if entry["name"] == "cnpl.stage13.recovery"]
+    if {rule["name"] for rule in group["rules"]} != RULES or any(
+        rule["health"] != "ok" or rule["state"] != "inactive" or rule["labels"].get("severity") != "critical"
+        for rule in group["rules"]
+    ):
+        raise SystemExit("Stage 13 rule health, state or routing labels differ from expected")
+    results = {}
+    for label, query in QUERIES.items():
+        items = get("/api/v1/query?" + urlencode({"query": query}))["result"]
+        if len(items) != 1:
+            raise SystemExit(f"Expected one result for {label}")
+        results[label] = float(items[0]["value"][1])
+    if not (0 <= results["dr_age_seconds"] < 93600 and 0 <= results["velero_age_seconds"] < 93600 and
+            results["dr_failed"] == 0 and results["dr_duration_seconds"] > 0 and results["dr_size_bytes"] > 0 and
+            results["velero_retention"] == 1 and results["velero_controller"] == 1):
+        raise SystemExit("Recovery metrics are unhealthy")
+    print(json.dumps(results, indent=2, sort_keys=True))
+    print("All four Stage 13 rules healthy and inactive")
+
+
+if __name__ == "__main__":
+    main()

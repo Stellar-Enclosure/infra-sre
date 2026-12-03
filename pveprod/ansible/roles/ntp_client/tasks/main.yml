@@ -1,0 +1,39 @@
+---
+- name: 客户端时间同步配置（ntp_servers 组由服务端 ntp_server 管理）
+  when: "'ntp_servers' not in group_names"
+  block:
+    - name: 渲染 /etc/chrony.conf
+      ansible.builtin.template:
+        src: chrony.conf.j2
+        dest: /etc/chrony.conf
+        owner: root
+        group: root
+        mode: "0644"
+      notify: 重启 chronyd
+
+    - name: 确保 chronyd 开机启动并运行
+      ansible.builtin.systemd_service:
+        name: chronyd
+        enabled: true
+        state: started
+
+    - name: 立即应用 chronyd 变更
+      ansible.builtin.meta: flush_handlers
+
+    - name: 等待 chrony 选定上游并进入同步
+      ansible.builtin.command: chronyc waitsync 10 0 0 3
+      changed_when: false
+      check_mode: false
+
+    - name: 读取 chrony 上游列表与跟踪状态
+      ansible.builtin.command: chronyc sources -n
+      register: ntp_client_sources_out
+      changed_when: false
+      check_mode: false
+
+    - name: 断言已有实际选中的时间上游（^*）
+      ansible.builtin.assert:
+        that:
+          - "ntp_client_sources_out.stdout is search('(?m)^\\^\\*')"
+        fail_msg: "chrony 尚未选定可用上游:\n{{ ntp_client_sources_out.stdout }}"
+        quiet: true

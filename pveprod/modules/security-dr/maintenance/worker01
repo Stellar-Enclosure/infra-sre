@@ -1,0 +1,377 @@
+#!/usr/bin/env python3
+"""Exercise the registered worker with a continuous strict-TLS Demo probe."""
+import argparse
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+import fcntl
+import getpass
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import ssl
+import subprocess
+import threading
+import time
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+
+NODE = "worker01"
+CLUSTER_UID = "d0273516-a649-4372-8292-01e7b69f9b79"
+BASELINE_HASH = "b74eaa843d4ed1f2b068378011fff8e6a3ac3100bf4412de967c4bf1e0c5925c"
+HOME = Path.home()
+STATE = HOME / ".local/state/cnpl/pveprod-13-maintenance"
+BOUNDARY = HOME / ".local/state/cnpl/pveprod-11-automated/data-boundary.py"
+HOST = "baseline-prod.k8s.internal.egon.top"
+SIBLINGS = {"infra01", "infra02", "worker02"}
+APPS = ("baseline-java", "baseline-spa")
+STAGE10_RELOCATABLE = {
+    "data-test/pg-test-ro-tunnel",
+    "data-prod/pg-app-ro-tunnel",
+    "data-prod/pg-platform-ro-tunnel",
+    "rabbitmq-system/rabbitmq-cluster-operator",
+}
+TLS = ssl.create_default_context(cafile=str(HOME / ".cnpl-pki/root/ca.crt"))
+SSH = ["ssh", "-n", "-i", str(HOME / ".ssh/cnpl_pve9_deploy"), "-o", "BatchMode=yes",
+       "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=5", "ops@172.22.92.109"]
+
+
+def log(event, **details):
+    print(json.dumps({"time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                      "event": event, **details}, sort_keys=True), flush=True)
+
+
+def check(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def output(*command):
+    return subprocess.check_output(command, text=True, timeout=45)
+
+
+def kube(*arguments):
+    return json.loads(output("kubectl", "--request-timeout=15s", *arguments, "-o", "json"))
+
+
+def kubectl(*arguments, timeout=45):
+    subprocess.run(("kubectl", *arguments), check=True, timeout=timeout)
+
+
+def wait_for(checkpoint, predicate, seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            if predicate():
+                return
+        except (subprocess.SubprocessError, OSError):
+            pass
+        time.sleep(3)
+    raise RuntimeError(f"Timed out waiting for {checkpoint}")
+
+
+def probe(path, method="GET"):
+    request = Request(f"https://{HOST}/api/{path}", method=method, headers={"Connection": "close"})
+    try:
+        with urlopen(request, timeout=3 if method == "GET" else 15, context=TLS) as response:
+            return str(response.status), json.load(response)
+    except HTTPError as error:
+        return str(error.code), {}
+    except (OSError, ValueError) as error:
+        return type(error).__name__, {}
+
+
+def sample(stop, observations):
+    while not stop.is_set():
+        started = time.monotonic()
+        code, body = probe("version")
+        observations.append((started, code, body.get("version", "")))
+        stop.wait(0.17)
+
+
+def sample_pdbs(stop, observations):
+    while not stop.is_set():
+        try:
+            items = kube("-n", "baseline-prod", "get", "pdb", *APPS)["items"]
+            observations.extend((p["metadata"]["name"], p["status"]["currentHealthy"],
+                                 p["status"]["disruptionsAllowed"]) for p in items)
+        except subprocess.SubprocessError:
+            pass
+        stop.wait(1)
+
+
+def ready(obj):
+    return any(c["type"] == "Ready" and c["status"] == "True"
+               for c in obj.get("status", {}).get("conditions", []))
+
+
+def baseline_pdbs():
+    budgets = {item["metadata"]["name"]: item for item in
+               kube("-n", "baseline-prod", "get", "pdb")["items"]}
+    pods = kube("-n", "baseline-prod", "get", "pods")["items"]
+    for app in APPS:
+        pdb = budgets[app]
+        status = pdb["status"]
+        check(pdb["spec"].get("minAvailable") == 1 and
+              status["observedGeneration"] == pdb["metadata"]["generation"] and
+              status["currentHealthy"] >= 2 and status["disruptionsAllowed"] >= 1,
+              f"{app} PDB is unable to protect a single-node eviction")
+        selector = pdb["spec"]["selector"].get("matchLabels", {})
+        check(selector and not pdb["spec"]["selector"].get("matchExpressions"), f"Unexpected {app} PDB selector")
+        matching = [p for p in pods if ready(p) and
+                    all(p["metadata"]["labels"].get(k) == v for k, v in selector.items())]
+        locations = Counter(p["spec"]["nodeName"] for p in matching)
+        check(locations[NODE] == 1 and any(locations[node] for node in SIBLINGS),
+              f"{app} requires one ready Pod on worker01 and ready capacity elsewhere")
+        log("pdb-preflight", app=app, nodes=locations, allowed=status["disruptionsAllowed"])
+
+
+def node_ready(obj):
+    return ready(obj) and not obj["spec"].get("unschedulable", False)
+
+
+def snapshot():
+    text = output("python3", "-B", str(BOUNDARY))
+    return json.loads(text), hashlib.sha256(text.encode()).hexdigest()
+
+
+def stage10_pods():
+    tracked = {}
+    for target in sorted(STAGE10_RELOCATABLE):
+        namespace, deployment = target.split("/")
+        deployment_uid = kube("-n", namespace, "get", "deploy", deployment)["metadata"]["uid"]
+        rs_uids = {rs["metadata"]["uid"] for rs in kube("-n", namespace, "get", "rs")["items"]
+                   if any(ref["uid"] == deployment_uid and ref.get("controller")
+                          for ref in rs["metadata"].get("ownerReferences", []))}
+        tracked[target] = [p for p in kube("-n", namespace, "get", "pods")["items"]
+                           if ready(p) and any(ref["uid"] in rs_uids and ref.get("controller")
+                                               for ref in p["metadata"].get("ownerReferences", []))]
+        check(tracked[target], f"No ready Pods for {target}")
+    return tracked
+
+
+def pod_key(pod):
+    meta = pod["metadata"]
+    return f"Pod:{meta['namespace']}/{meta['name']}"
+
+
+def verify_stage10(before, after, original, allowed):
+    repaired = stage10_pods()
+    expected_removed = set()
+    expected_added = set()
+    for owner, old_pods in original.items():
+        new_pods = repaired[owner]
+        old_keys = {pod_key(p) for p in old_pods}
+        new_keys = {pod_key(p) for p in new_pods}
+        check(len(old_keys) == len(new_keys) and old_keys - new_keys == old_keys & allowed,
+              f"Unexpected Stage 10 Pod replacement for {owner}")
+        expected_removed.update(old_keys - new_keys)
+        expected_added.update(new_keys - old_keys)
+    check({k: v for k, v in before.items() if k not in expected_removed} ==
+          {k: v for k, v in after.items() if k not in expected_added},
+          "Stage 10 snapshot changed outside the approved stateless Pod relocations")
+    log("stage10-boundary", unchanged_entries=len(before) - len(expected_removed),
+        removed=sorted(expected_removed), added=sorted(expected_added))
+
+
+def workloads_ready():
+    for namespace in ("observability", "observability-node", "baseline-test", "baseline-prod"):
+        workloads = kube("-n", namespace, "get", "deployment,statefulset,daemonset,rollout")["items"]
+        if not workloads:
+            return False
+        for item in workloads:
+            if item["kind"] == "DaemonSet":
+                expected = item["status"]["desiredNumberScheduled"]
+                actual = item["status"]["numberReady"]
+            else:
+                expected = item["spec"].get("replicas", 1)
+                actual = item["status"].get("readyReplicas", 0)
+            if actual < expected:
+                return False
+    return True
+
+
+def scrape_health(at=None):
+    params = {"query": 'count(up == 1) by (job)'}
+    if at:
+        params["time"] = at
+    query = urlencode(params)
+    url = f"https://prometheus.k8s.internal.egon.top/api/v1/query?{query}"
+    with urlopen(url, timeout=6, context=TLS) as response:
+        result = json.load(response)
+    check(result["status"] == "success", "Prometheus scrape-health query failed")
+    return {series["metric"].get("job", ""): int(series["value"][1]) for series in result["data"]["result"]}
+
+
+def check_target():
+    check(socket.gethostname().split(".")[0] == "admin" and getpass.getuser() == "ops", "Run as ops on admin")
+    check(kube("get", "ns", "kube-system")["metadata"]["uid"] == CLUSTER_UID, "Unexpected cluster")
+
+
+def verify_services():
+    checks = {}
+    for dependency in ("postgres", "redis", "rabbitmq"):
+        code, body = probe(f"checks/{dependency}", "POST")
+        check(code == "200" and body.get("status") == "pass", f"{dependency} check did not pass: HTTP {code}")
+        checks[dependency] = code
+    log("dependency-checks", **checks)
+
+
+def verify_recovery(evidence):
+    events = [json.loads(line) for line in evidence.read_text().splitlines() if line.startswith("{")]
+    by_event = {item["event"]: item for item in events}
+    baseline = by_event["preflight"]
+    continuity = by_event["https-window"]
+    check(continuity["codes"] == {"200": continuity["samples"]} and continuity["samples"] >= 20,
+          "HTTPS continuity did not pass")
+    budgets = {entry["app"]: entry["samples"] for entry in events if entry["event"] == "pdb-window"}
+    check(budgets.keys() == set(APPS) and all(
+        counts.get("healthy=1,allowed=0", 0) > 0 and not any(k.startswith("healthy=0,") for k in counts)
+        for counts in budgets.values()
+    ), "Missing positive PDB evidence")
+    node = kube("get", "node", NODE)
+    check(node_ready(node) and node["status"]["nodeInfo"]["bootID"] ==
+          by_event["reboot-complete"]["new_boot_id"] != baseline["boot_id"], "Rebooted node is no longer ready")
+    check(workloads_ready(), "Baseline or Stage 12 workloads are still converging")
+    earlier = baseline.get("scrapes") or scrape_health(by_event["pdb-preflight"]["time"])
+    current = scrape_health()
+    check(len(earlier) == baseline["healthy_scrape_jobs"] and all(
+        current.get(job, 0) >= count for job, count in earlier.items()
+    ), "Stage 12 scrapes have not recovered to baseline")
+    log("stage12-scrapes", before=earlier, after=current)
+    verify_services()
+    original = BOUNDARY.with_name("data-after.json").read_bytes()
+    old_hash = hashlib.sha256(original).hexdigest()
+    check(old_hash == BASELINE_HASH == baseline["stage10_sha256"], "Historical Stage 10 snapshot mismatch")
+    before = json.loads(original)
+    original_pods = {}
+    for owner in STAGE10_RELOCATABLE:
+        namespace, deployment = owner.split("/")
+        prefix = f"Pod:{namespace}/{deployment}-"
+        original_pods[owner] = [{"metadata": {"namespace": namespace, "name": key.split("/", 1)[1]}}
+                                for key in before if key.startswith(prefix)]
+    after, new_hash = snapshot()
+    verify_stage10(before, after, original_pods, set(baseline["relocatable"]))
+    log("stage10-snapshot-hashes", before=old_hash, after=new_hash)
+
+
+def maintenance(execute):
+    nodes = kube("get", "nodes")["items"]
+    check(len(nodes) == 10 and all(node_ready(n) for n in nodes), "Expected all ten nodes ready and schedulable")
+    check(workloads_ready(), "Baseline or Stage 12 workloads are still converging")
+    check(output(*SSH, "sudo -n true && hostname -s").strip() == NODE, "Unexpected maintenance SSH host")
+    scrape_before = scrape_health()
+    check(len(scrape_before) >= 10, "Stage 12 scrape baseline is insufficient")
+    baseline_pdbs()
+    before, old_hash = snapshot()
+    check(old_hash == BASELINE_HASH, "Original Stage 10 snapshot differs from the approved baseline")
+    tracked = stage10_pods()
+    on_node = kube("get", "pods", "-A", "--field-selector", f"spec.nodeName={NODE}")["items"]
+    allowed = {pod_key(p) for pods in tracked.values() for p in pods if p["spec"]["nodeName"] == NODE}
+    check({pod_key(p) for p in on_node} & before.keys() == allowed, "Worker hosts other Stage 10 material")
+    for pod in on_node:
+        if pod["status"]["phase"] not in {"Succeeded", "Failed"}:
+            check(pod["metadata"].get("ownerReferences"), f"Unmanaged Pod on worker01: {pod_key(pod)}")
+    boot_id = kube("get", "node", NODE)["status"]["nodeInfo"]["bootID"]
+    log("preflight", boot_id=boot_id, stage10_sha256=old_hash, relocatable=sorted(allowed),
+        healthy_scrape_jobs=len(scrape_before), scrapes=scrape_before)
+    if not execute:
+        return
+    stop = threading.Event()
+    observations = []
+    pdb_observations = []
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        watcher = executor.submit(sample, stop, observations)
+        pdb_watcher = executor.submit(sample_pdbs, stop, pdb_observations)
+        cordoned = False
+        try:
+            wait_for("20 baseline HTTPS samples", lambda: len(observations) >= 20, 15)
+            check(all(code == "200" and version for _, code, version in observations), "Initial HTTPS probes failed")
+            cordoned = True
+            kubectl("cordon", NODE)
+            log("cordoned", node=NODE)
+            kubectl("drain", NODE, "--ignore-daemonsets", "--delete-emptydir-data", "--timeout=5m",
+                    timeout=315)
+            log("drained-with-eviction-api", node=NODE)
+            check(all(code == "200" for _, code, _ in observations), "HTTPS probe failed during eviction")
+            subprocess.run((*SSH, "sudo -n systemd-run --on-active=2s /usr/bin/systemctl reboot"),
+                           check=True, timeout=15)
+            log("reboot-requested", node=NODE, old_boot_id=boot_id)
+
+            def returned():
+                obj = kube("get", "node", NODE)
+                return obj["status"]["nodeInfo"]["bootID"] != boot_id and ready(obj)
+
+            wait_for("worker01 new boot ID and Ready", returned, 300)
+            log("reboot-complete", new_boot_id=kube("get", "node", NODE)["status"]["nodeInfo"]["bootID"])
+            kubectl("uncordon", NODE)
+            cordoned = False
+            wait_for("baseline and Stage 12 workloads", workloads_ready, 240)
+            verify_services()
+            after, new_hash = snapshot()
+            verify_stage10(before, after, tracked, allowed)
+            log("stage10-snapshot-hashes", before=old_hash, after=new_hash)
+
+            def scrapes_restored():
+                current = scrape_health()
+                return all(current.get(job, 0) >= count for job, count in scrape_before.items())
+
+            wait_for("Stage 12 scrapes", scrapes_restored, 120)
+            log("stage12-scrapes", before=scrape_before, after=scrape_health())
+            time.sleep(5)
+        finally:
+            try:
+                if cordoned:
+                    kubectl("uncordon", NODE)
+                    log("automatic-uncordon", node=NODE)
+            finally:
+                stop.set()
+                watcher.result()
+                pdb_watcher.result()
+                for app in APPS:
+                    log("pdb-window", app=app, samples=dict(Counter(
+                        f"healthy={healthy},allowed={allowed}"
+                        for name, healthy, allowed in pdb_observations if name == app
+                    )))
+                codes = Counter(code for _, code, _ in observations)
+                log("https-window", codes=codes, versions=sorted({v for _, _, v in observations if v}),
+                    samples=len(observations),
+                    duration_seconds=round(observations[-1][0] - observations[0][0], 2) if observations else 0)
+    check(set(codes) == {"200"} and sum(codes.values()) >= 20, "HTTPS continuity did not pass")
+    check({name for name, _, allowed in pdb_observations if allowed == 0} == set(APPS) and
+          all(healthy >= 1 for _, healthy, _ in pdb_observations),
+          "PDB observation did not capture both Demo disruption budgets protecting a ready replica")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--preflight", action="store_true")
+    mode.add_argument("--execute", action="store_true")
+    mode.add_argument("--verify-recovery", metavar="JOURNAL_LOG", type=Path)
+    args = parser.parse_args()
+    os.umask(0o077)
+    os.environ["KUBECONFIG"] = str(HOME / ".kube/pveprod-07-04.conf")
+
+    def interrupted(signum, _frame):
+        raise SystemExit(f"Maintenance interrupted by signal {signum}")
+
+    for signum in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(signum, interrupted)
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (STATE / "worker01.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        check_target()
+        if args.verify_recovery:
+            verify_recovery(args.verify_recovery)
+        else:
+            maintenance(args.execute)
+
+
+if __name__ == "__main__":
+    main()

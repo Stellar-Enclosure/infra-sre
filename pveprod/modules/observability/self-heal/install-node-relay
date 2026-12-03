@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "$0")"
+export KUBECONFIG="$HOME/.kube/pveprod-07-04.conf"
+[[ $(hostname -s) == admin && $(id -un) == ops ]]
+[[ $(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]]
+[[ $(kubectl get namespace observability -o jsonpath='{.metadata.labels.app\.kubernetes\.io/part-of}') == pveprod-stage12 ]]
+[[ $# -ge 1 ]] || { printf 'Provide observed executor egress IPs\n' >&2; exit 2; }
+for source in "$@"; do
+    [[ $source =~ ^172\.22\.92\.(104|105|109|110)$ ]] || { printf 'Unexpected executor source address\n' >&2; exit 2; }
+done
+
+private="$HOME/.cnpl-secrets/stage12-node-relay"
+mkdir -p -m 0700 "$private"
+[[ ! -L $private && $(stat -c '%u:%a' "$private") == "$(id -u):700" ]]
+scratch=$(mktemp -d "$private/staging.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+if [[ ! -e "$private/token" && ! -L "$private/token" ]]; then
+    openssl rand -hex 32 >"$scratch/token"
+    ln "$scratch/token" "$private/token"
+fi
+if [[ ! -e "$private/node-key" && ! -L "$private/node-key" ]]; then
+    ssh-keygen -q -t ed25519 -N '' -C cnpl-stage12-cleanup -f "$scratch/node-key"
+    ln "$scratch/node-key" "$private/node-key"
+fi
+for file in token node-key; do
+    [[ ! -L "$private/$file" && $(stat -c '%u:%a' "$private/$file") == "$(id -u):600" ]]
+done
+grep -Eq '^[a-f0-9]{64}$' "$private/token"
+pub="$(ssh-keygen -y -f "$private/node-key" | awk '{print $1, $2}')"
+[[ $pub =~ ^ssh-ed25519\ [A-Za-z0-9+/]+={0,2}$ ]]
+rule='restrict,from="172.22.92.15",command="sudo -n /usr/local/sbin/cnpl-stage12-cleanup"'
+auth="$rule $pub cnpl-stage12-cleanup"
+
+ssh_node() {
+    local ip=$1
+    shift
+    ssh -i "$HOME/.ssh/cnpl_pve9_deploy" -o IdentitiesOnly=yes -o BatchMode=yes \
+        -o StrictHostKeyChecking=yes -o ConnectTimeout=5 "ops@$ip" "$@"
+}
+for target in infra01:104 infra02:105 worker01:109 worker02:110; do
+    ip=172.22.92.${target#*:}
+    [[ $(ssh_node "$ip" 'hostname -s' </dev/null) == "${target%:*}" ]]
+    ssh-keygen -F "$ip" -f "$HOME/.ssh/known_hosts" | awk '!/^#/' >>"$scratch/known_hosts"
+    ssh_node "$ip" 'sudo -n install -m 0750 /dev/stdin /usr/local/sbin/cnpl-stage12-cleanup && sudo -n restorecon /usr/local/sbin/cnpl-stage12-cleanup' <cleanup-node
+    printf '%s\n' "$auth" | ssh_node "$ip" 'set -eu; umask 077
+        IFS= read -r desired
+        [[ -d "$HOME/.ssh" && ! -L "$HOME/.ssh/authorized_keys" ]]
+        file="$HOME/.ssh/authorized_keys"
+        marker=" cnpl-stage12-cleanup$"
+        if grep -qE "$marker" "$file"; then
+            [[ $(grep -cE "$marker" "$file") == 1 ]] && grep -qxF "$desired" "$file"
+        else
+            printf "%s\n" "$desired" >>"$file"
+        fi'
+done
+install -m 0600 "$scratch/known_hosts" "$private/known_hosts"
+host=admin.mgmt.internal.egon.top
+leaf="$HOME/.cnpl-pki/issued/$host"
+openssl verify -CAfile "$HOME/.cnpl-pki/root/ca.crt" -purpose sslserver -verify_hostname "$host" "$leaf/server.crt"
+diff -q <(openssl x509 -in "$leaf/server.crt" -pubkey -noout) <(openssl pkey -in "$leaf/server.key" -pubout)
+install -m 0600 "$leaf/fullchain.crt" "$private/tls.crt"
+install -m 0600 "$leaf/server.key" "$private/tls.key"
+kubectl -n observability create secret generic stage12-node-cleanup-auth --from-file="token=$private/token" \
+    --dry-run=client -o json | kubectl apply --server-side --field-manager=cnpl-stage12-node-relay -o name -f -
+sudo -n install -m 0644 node-relay.py /usr/local/libexec/cnpl-stage12-node-relay.py
+sudo -n install -m 0644 cnpl-stage12-node-relay.service /etc/systemd/system/
+system_credentials=/etc/cnpl-stage12/credentials/node-relay
+sudo -n install -d -o root -g root -m 0700 /etc/cnpl-stage12/credentials "$system_credentials"
+for item in token node-key known_hosts tls.crt tls.key; do
+    sudo -n install -o root -g root -m 0600 "$private/$item" "$system_credentials/$item"
+done
+sudo -n restorecon /usr/local/libexec/cnpl-stage12-node-relay.py /etc/systemd/system/cnpl-stage12-node-relay.service
+sudo -n restorecon -R "$system_credentials"
+sudo -n systemd-analyze verify /etc/systemd/system/cnpl-stage12-node-relay.service
+for source in "$@"; do
+    allow="rule family=\"ipv4\" source address=\"$source/32\" port port=\"9446\" protocol=\"tcp\" accept"
+    sudo -n firewall-cmd --zone=public --permanent --add-rich-rule="$allow"
+    sudo -n firewall-cmd --zone=public --add-rich-rule="$allow"
+done
+sudo -n systemctl daemon-reload
+sudo -n systemctl enable cnpl-stage12-node-relay.service
+sudo -n systemctl restart cnpl-stage12-node-relay.service
+sudo -n systemctl is-active cnpl-stage12-node-relay.service

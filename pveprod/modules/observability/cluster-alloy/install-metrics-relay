@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+node=${1:?node}
+ip=${2:?ip}
+local_source=${3:-}
+[[ $(hostname -s) == "$node" && $EUID == 0 && $(getenforce) == Enforcing ]]
+[[ $node =~ ^(cp0[1-3]|infra0[1-2]|storage0[1-3]|worker0[1-2])$ && $ip =~ ^172\.22\.92\.(10[1-9]|110)$ ]]
+ip -4 -o addr show dev ens18 | awk -v ip="$ip" '$4 == ip "/24" { found=1 } END { exit !found }'
+[[ $(firewall-cmd --get-zone-of-interface ens18) == public ]]
+lib=/usr/local/libexec/cnpl-stage12-metrics
+private=/etc/cnpl-stage12-metrics
+install -d -m 0755 "$lib"
+install -d -m 0700 "$private"
+openssl verify -CAfile ca.crt -purpose sslserver -verify_ip "$ip" tls.crt
+diff -q <(openssl x509 -in tls.crt -pubkey -noout) <(openssl pkey -in tls.key -pubout)
+install -m 0644 metrics-relay.py "$lib/"
+install -m 0600 tls.crt tls.key ca.crt "$private/"
+
+cat > /etc/systemd/system/cnpl-stage12-metrics.service <<UNIT
+[Unit]
+Description=Stage 12 mTLS bridge for fixed local metrics paths
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+ExecStart=/usr/bin/python3 -B $lib/metrics-relay.py $node $ip
+LoadCredential=tls.crt:$private/tls.crt
+LoadCredential=tls.key:$private/tls.key
+LoadCredential=ca.crt:$private/ca.crt
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+Restart=on-failure
+RestartSec=5s
+UNIT
+if [[ $node == cp* ]]; then
+    [[ -f /etc/kubernetes/pki/ca.crt ]]
+    printf 'LoadCredential=kube-ca.crt:/etc/kubernetes/pki/ca.crt\n' >> /etc/systemd/system/cnpl-stage12-metrics.service
+    for port in 10257 10259; do
+        openssl s_client -connect "127.0.0.1:$port" -showcerts < /dev/null 2>/dev/null |
+          openssl x509 -out "$private/peer-$port.crt"
+        openssl verify -partial_chain -CAfile "$private/peer-$port.crt" -verify_ip 127.0.0.1 "$private/peer-$port.crt"
+        printf 'LoadCredential=peer-%s.crt:%s/peer-%s.crt\n' "$port" "$private" "$port" >> /etc/systemd/system/cnpl-stage12-metrics.service
+    done
+fi
+cat >> /etc/systemd/system/cnpl-stage12-metrics.service <<'UNIT'
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+restorecon -R "$private" "$lib" /etc/systemd/system/cnpl-stage12-metrics.service
+systemd-analyze verify /etc/systemd/system/cnpl-stage12-metrics.service
+systemctl daemon-reload
+for source in 172.22.92.104/32 172.22.92.105/32 ${local_source:+"$local_source"}; do
+    if [[ $source == "$local_source" ]]; then [[ $node == infra0[12] && $source =~ ^10\.244\.[0-9]+\.0/24$ ]]; fi
+    rule="rule family=\"ipv4\" source address=\"$source\" destination address=\"$ip/32\" port port=\"19442\" protocol=\"tcp\" accept"
+    for scope in runtime permanent; do
+        options=(--zone=public)
+        [[ $scope != permanent ]] || options+=(--permanent)
+        if ! firewall-cmd "${options[@]}" --query-rich-rule="$rule" >/dev/null; then
+            firewall-cmd "${options[@]}" --add-rich-rule="$rule" >/dev/null
+        fi
+    done
+done
+systemctl enable cnpl-stage12-metrics.service >/dev/null
+systemctl restart cnpl-stage12-metrics.service
+systemctl is-active cnpl-stage12-metrics.service

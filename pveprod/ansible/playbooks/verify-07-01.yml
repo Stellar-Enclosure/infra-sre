@@ -1,0 +1,133 @@
+---
+# verify-07-01.yml: 步骤 07-01 验收 Playbook。
+# 1) 复用 verify.yml 核验所有已选定主机的 Cloud-Init、SELinux、服务、时间、DNS、CA、DNF 与防火墙；
+# 2) 核对十台 K8s 节点 + API VIP 的内网正反向 DNS 解析；
+# 3) 按当前 VM 规格核对 storage01-03 的原始 OSD 盘处于未分区、无签名、未挂载状态并输出稳定设备标识；
+# 4) 跨全量已验证主机断言 hostname、IPv4、MAC、SMBIOS UUID、machine-id 与 SSH ED25519 指纹唯一。
+- name: 复用基础基线只读验收
+  ansible.builtin.import_playbook: verify.yml
+
+- name: 复用阶段 05–06 制品源端到端验收
+  ansible.builtin.import_playbook: verify-artifact-sources.yml
+
+- name: 步骤 07-01 节点身份唯一性、内网 DNS 与 storage 原始 OSD 盘验收
+  hosts: all
+  gather_facts: true
+  become: true
+  tasks:
+    - name: 采集唯一性身份信息（machine-id、SMBIOS UUID、主网卡 MAC、ED25519 公钥与指纹）
+      ansible.builtin.shell: |
+        set -euo pipefail
+        iface="$(ip -4 route show default | awk 'NR==1 {print $5}')"
+        mac="$(cat "/sys/class/net/${iface}/address")"
+        uuid="$(cat /sys/class/dmi/id/product_uuid)"
+        mid="$(cat /etc/machine-id)"
+        pub="$(awk '{print $1 " " $2}' /etc/ssh/ssh_host_ed25519_key.pub)"
+        fp="$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $1 " " $2}')"
+        python3 -c '
+        import json, sys
+        print(json.dumps({
+            "iface": sys.argv[1],
+            "mac": sys.argv[2].lower(),
+            "product_uuid": sys.argv[3].lower(),
+            "machine_id": sys.argv[4].lower(),
+            "ssh_ed25519_pub": sys.argv[5],
+            "ssh_ed25519_fp": sys.argv[6],
+        }))
+        ' "$iface" "$mac" "$uuid" "$mid" "$pub" "$fp"
+      register: cnpl_0701_id_raw
+      changed_when: false
+
+    - name: 解析本机唯一性身份事实并校验 hostname 与 IPv4 一致性
+      ansible.builtin.set_fact:
+        cnpl_0701_identity: "{{ (cnpl_0701_id_raw.stdout | from_json) | combine({'host': inventory_hostname, 'hostname': ansible_facts['hostname'], 'ipv4': ansible_facts['default_ipv4']['address']}) }}"
+
+    - name: 断言客体实际 hostname 与 IPv4 与 inventory 规划一致
+      ansible.builtin.assert:
+        that:
+          - cnpl_0701_identity.hostname == inventory_hostname
+          - cnpl_0701_identity.ipv4 == hostvars[inventory_hostname]['ansible_host']
+        fail_msg: >-
+          主机 {{ inventory_hostname }} 身份不匹配:
+          actual=({{ cnpl_0701_identity.hostname }}, {{ cnpl_0701_identity.ipv4 }}),
+          expected=({{ inventory_hostname }}, {{ hostvars[inventory_hostname]['ansible_host'] }})
+        quiet: true
+
+    - name: 核对 storage 节点原始 OSD 空盘容量与稳定设备标识
+      when: "'storage_nodes' in group_names"
+      block:
+        - name: 执行原始空盘只读核验脚本
+          ansible.builtin.script: "{{ playbook_dir }}/../scripts/check-raw-osd-disk.py --expected-gib {{ cnpl_osd_disk_expected_gib | default(80) }}"
+          args:
+            executable: python3
+          register: cnpl_0701_osd_raw
+          changed_when: false
+
+        - name: 记录 storage 候选 OSD 盘详情
+          ansible.builtin.set_fact:
+            cnpl_0701_osd_disk: "{{ cnpl_0701_osd_raw.stdout | from_json }}"
+
+    - name: 在 admin 核对十台 K8s 节点及 API VIP 内网正反向 DNS 解析
+      delegate_to: admin
+      become: false
+      run_once: true
+      vars:
+        k8s_dns_targets: >-
+          {%- set items = [{'fqdn': 'api.k8s.internal.egon.top', 'ip': '172.22.92.100'}] -%}
+          {%- for h in groups['k8s_nodes'] | sort -%}
+          {%- set _ = items.append({'fqdn': h ~ '.k8s.internal.egon.top', 'ip': hostvars[h]['ansible_host']}) -%}
+          {%- endfor -%}
+          {{ items }}
+      ansible.builtin.shell: |
+        set -euo pipefail
+        fwd="$(dig +short @172.22.92.11 "{{ item.fqdn }}" A | tail -n1)"
+        ptr="$(dig +short @172.22.92.11 -x "{{ item.ip }}" | tail -n1)"
+        if [[ "$fwd" != "{{ item.ip }}" ]]; then
+          echo "FORWARD MISMATCH: {{ item.fqdn }} -> '$fwd' (expected '{{ item.ip }}')" >&2
+          exit 1
+        fi
+        if [[ "$ptr" != "{{ item.fqdn }}." ]]; then
+          echo "PTR MISMATCH: {{ item.ip }} -> '$ptr' (expected '{{ item.fqdn }}.')" >&2
+          exit 1
+        fi
+        echo "{{ item.fqdn }} <-> {{ item.ip }} OK"
+      args:
+        executable: /bin/bash
+      loop: "{{ k8s_dns_targets }}"
+      loop_control:
+        label: "{{ item.fqdn }}"
+      changed_when: false
+
+    - name: 汇总并断言所有已核验主机身份字段全局唯一
+      delegate_to: admin
+      become: false
+      run_once: true
+      vars:
+        all_records: "{{ ansible_play_hosts | sort | map('extract', hostvars, 'cnpl_0701_identity') | list }}"
+        storage_disks: >-
+          {{
+            ansible_play_hosts
+            | intersect(groups['storage_nodes'] | default([]))
+            | sort
+            | map('extract', hostvars, 'cnpl_0701_osd_disk')
+            | list
+          }}
+      block:
+        - name: 断言 hostname、IPv4、MAC、UUID、machine-id 与 ED25519 公钥无重复
+          ansible.builtin.assert:
+            that:
+              - (all_records | map(attribute='hostname') | unique | length) == (all_records | length)
+              - (all_records | map(attribute='ipv4') | unique | length) == (all_records | length)
+              - (all_records | map(attribute='mac') | unique | length) == (all_records | length)
+              - (all_records | map(attribute='product_uuid') | unique | length) == (all_records | length)
+              - (all_records | map(attribute='machine_id') | unique | length) == (all_records | length)
+              - (all_records | map(attribute='ssh_ed25519_pub') | unique | length) == (all_records | length)
+            fail_msg: "检测到跨主机重复身份字段，请检查汇总记录: {{ all_records }}"
+            quiet: true
+
+        - name: 输出 07-01 唯一性与存储空盘核验汇总
+          ansible.builtin.debug:
+            msg:
+              verified_host_count: "{{ all_records | length }}"
+              identities: "{{ all_records }}"
+              storage_osd_disks: "{{ storage_disks }}"

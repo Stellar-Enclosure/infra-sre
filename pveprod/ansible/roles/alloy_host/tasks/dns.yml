@@ -1,0 +1,70 @@
+---
+- name: Read the named SELinux TCP port declarations
+  ansible.builtin.command: semanage port -l
+  changed_when: false
+  register: alloy_host_named_ports
+
+- name: Permit the loopback statistics listener in the named SELinux port type
+  ansible.builtin.command: semanage port -a -t dns_port_t -p tcp 8053
+  when: not ((alloy_host_named_ports.stdout_lines | select('match', '^dns_port_t[ ]+tcp[ ]') | join(' ')) is search('(^|[^0-9])8053([^0-9]|$)'))
+
+- name: Declare loopback-only BIND statistics
+  ansible.builtin.copy:
+    content: |
+      statistics-channels {
+          inet 127.0.0.1 port 8053 allow { 127.0.0.1; };
+      };
+    dest: /etc/named.cnpl-stage12-statistics.conf
+    owner: root
+    group: named
+    mode: '0640'
+  register: alloy_host_dns_statistics
+
+- name: Include local BIND statistics with complete configuration validation
+  ansible.builtin.lineinfile:
+    path: /etc/named.conf
+    line: 'include "/etc/named.cnpl-stage12-statistics.conf";'
+    validate: named-checkconf %s
+  register: alloy_host_dns_include
+
+- name: Reconfigure BIND while retaining its query service
+  ansible.builtin.command: rndc reconfig
+  when: alloy_host_dns_statistics.changed or alloy_host_dns_include.changed
+
+- name: Prepare the DNS textfile directory
+  ansible.builtin.file:
+    path: /var/lib/cnpl-stage12-dns-textfile
+    state: directory
+    owner: root
+    group: alloy
+    mode: '0750'
+
+- name: Install the fixed DNS and chrony collector
+  ansible.builtin.copy:
+    src: dns-metrics.py
+    dest: /usr/local/libexec/cnpl-stage12-dns-metrics.py
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Declare bounded DNS collection unit files
+  ansible.builtin.template:
+    src: '{{ item }}.j2'
+    dest: '/etc/systemd/system/{{ item }}'
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [cnpl-stage12-dns-metrics.service, cnpl-stage12-dns-metrics.timer]
+
+- name: Collect initial DNS metrics
+  ansible.builtin.systemd_service:
+    name: cnpl-stage12-dns-metrics.service
+    state: started
+    daemon_reload: true
+  changed_when: false
+
+- name: Enable the DNS collection timer
+  ansible.builtin.systemd_service:
+    name: cnpl-stage12-dns-metrics.timer
+    state: started
+    enabled: true

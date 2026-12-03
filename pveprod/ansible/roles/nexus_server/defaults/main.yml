@@ -1,0 +1,29 @@
+---
+nexus_server_version: "3.98.3-01"
+nexus_server_tarball_name: "nexus-{{ nexus_server_version }}-linux-x86_64.tar.gz"
+nexus_server_tarball_sha256: "498caf64f28538d1875abf2db2365273ff4a6abc55b37b29ded7d33e634f0d74"
+nexus_server_download_url: "https://download.sonatype.com/nexus/3/{{ nexus_server_tarball_name }}"
+nexus_server_cache_tarball: "/opt/cnpl-cache/{{ nexus_server_tarball_name }}"
+
+nexus_server_install_base: /opt/sonatype
+nexus_server_home: /opt/nexus
+nexus_server_data_dir: /srv/nexus/data
+nexus_server_user: nexus
+nexus_server_group: nexus
+
+nexus_server_fqdn: nexus.svc.internal.egon.top
+nexus_server_public_fqdn: nexus.egon.top
+nexus_server_pki_dir: "/home/ops/.cnpl-pki/issued/{{ nexus_server_fqdn }}"
+nexus_server_root_ca: "{{ playbook_dir }}/../files/pki/cnpl-lab-root-ca.crt"
+
+nexus_server_http_host: 127.0.0.1
+nexus_server_http_port: 8081
+nexus_server_heap_mb: 2048
+nexus_server_direct_mem_mb: 2048
+
+nexus_server_admin_password: ""
+nexus_server_reader_password: ""
+nexus_server_publisher_password: ""
+
+nexus_server_trusted_proxies:
+  - 172.22.92.1/32

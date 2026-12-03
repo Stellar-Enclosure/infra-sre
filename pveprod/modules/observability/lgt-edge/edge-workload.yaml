@@ -1,0 +1,140 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stage12-edge
+  namespace: observability
+  labels:
+    app.kubernetes.io/part-of: pveprod-stage12
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      observability.egon.top/component: ingest
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        observability.egon.top/component: ingest
+      annotations:
+        stage12.egon.top/config-sha256: "__EDGE_CONFIG_SHA__"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      imagePullSecrets:
+        - name: stage12-harbor-pull
+      securityContext:
+        runAsUser: 101
+        runAsGroup: 101
+        runAsNonRoot: true
+        fsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: [infra01, infra02, worker01, worker02]
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    observability.egon.top/component: ingest
+                topologyKey: kubernetes.io/hostname
+      containers:
+        - name: nginx
+          image: __EDGE_IMAGE__
+          command: [nginx]
+          args: [-g, "daemon off;", -c, /etc/stage12-edge/nginx.conf]
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: health, containerPort: 8081}
+          readinessProbe:
+            httpGet: {path: /healthz, port: health}
+            periodSeconds: 3
+          livenessProbe:
+            httpGet: {path: /healthz, port: health}
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 30m
+              memory: 32Mi
+            limits:
+              cpu: 250m
+              memory: 96Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: config, mountPath: /etc/stage12-edge, readOnly: true}
+            - {name: auth, mountPath: /etc/stage12-auth, readOnly: true}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 32Mi
+        - name: config
+          configMap:
+            name: stage12-edge
+        - name: auth
+          secret:
+            secretName: stage12-ingest-auth
+            defaultMode: 0440
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: stage12-edge
+  namespace: observability
+  labels:
+    app.kubernetes.io/part-of: pveprod-stage12
+spec:
+  selector:
+    observability.egon.top/component: ingest
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: stage12-edge
+  namespace: observability
+spec:
+  endpointSelector:
+    matchLabels:
+      observability.egon.top/component: ingest
+  ingress:
+    - fromEntities: [ingress]
+      toPorts:
+        - ports: [{port: "8080", protocol: TCP}]
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            observability.egon.top/component: grafana
+      toPorts:
+        - ports: [{port: "3000", protocol: TCP}]
+    - toEndpoints:
+        - matchLabels:
+            observability.egon.top/component: loki
+      toPorts:
+        - ports: [{port: "3100", protocol: TCP}]
+    - toEndpoints:
+        - matchLabels:
+            observability.egon.top/component: prometheus
+      toPorts:
+        - ports: [{port: "9090", protocol: TCP}]
+    - toEndpoints:
+        - matchLabels:
+            observability.egon.top/component: alertmanager
+      toPorts:
+        - ports: [{port: "9093", protocol: TCP}]

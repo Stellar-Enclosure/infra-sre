@@ -1,0 +1,16 @@
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0">
+  <mirrors>
+    <mirror>
+      <id>cnpl-nexus</id>
+      <mirrorOf>*</mirrorOf>
+      <url>https://nexus.svc.internal.egon.top/repository/maven-public/</url>
+    </mirror>
+  </mirrors>
+  <servers>
+    <server>
+      <id>cnpl-nexus</id>
+      <username>cnpl-reader</username>
+      <password>${env.CNPL_NEXUS_PASSWORD}</password>
+    </server>
+  </servers>
+</settings>

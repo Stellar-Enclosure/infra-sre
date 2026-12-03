@@ -1,0 +1,6 @@
+---
+# Harbor 使用 80/443（HTTP->HTTPS 跳转与 OCI Registry/UI HTTPS 入口）；
+# 统一通过 host_firewall_role_rich_rules 声明，确保重跑 base.yml 时不清除服务规则。
+host_firewall_role_rich_rules:
+  - 'rule family="ipv4" source address="172.22.92.0/24" port port="80" protocol="tcp" accept'
+  - 'rule family="ipv4" source address="172.22.92.0/24" port port="443" protocol="tcp" accept'

@@ -1,0 +1,9 @@
+service_type: mgr
+service_name: mgr
+placement:
+  count: 2
+  hosts:
+  - storage01
+  - storage02
+extra_container_args:
+- --volume=/etc/ceph/cnpl-dashboard-trust/tls-ca-bundle.pem:/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem:ro,z

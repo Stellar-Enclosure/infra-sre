@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+export KUBECONFIG="$HOME/.kube/pveprod-07-04.conf"
+export PATH="$HOME/.local/bin:$PATH"
+
+[[ $(hostname -s) == admin && $(id -un) == ops ]]
+[[ $(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]]
+[[ $(kubectl get namespace observability -o jsonpath='{.metadata.labels.app\.kubernetes\.io/part-of}') == pveprod-stage12 ]]
+[[ $(kubectl get --raw=/readyz) == ok ]]
+lock="$HOME/.local/state/cnpl/pveprod-12-alloy.lock"
+mkdir -p -m 0700 "$(dirname -- "$lock")"
+exec 9>"$lock"
+flock -n 9
+
+apply() {
+    kubectl apply --server-side --field-manager=cnpl-stage12-alloy "$@"
+}
+
+render() {
+    python3 -B ./render.py "$@"
+}
+
+validate() (
+    python3 -B test_collection.py
+    scratch=$(mktemp -d)
+    trap 'rm -rf -- "$scratch"' EXIT
+    artifact="$HOME/.local/state/cnpl/pveprod-12-artifacts/packages/signed-rpm/alloy-1.22.0-1.amd64.rpm"
+    printf '%s  %s\n' 993c5a6abe1cffba54acf13084c1bf2d9f802905834e46c5fbcdb774392605fe "$artifact" | sha256sum --check --status
+    rpm2cpio "$artifact" | (cd "$scratch"; cpio -id --quiet ./usr/bin/alloy)
+    "$scratch/usr/bin/alloy" --version | awk 'NR == 1 { if ($3 != "v1.22.0") exit 1; print }'
+    render config "$@" >"$scratch/cluster.alloy"
+    render config "$@" --profile control >"$scratch/control.alloy"
+    "$scratch/usr/bin/alloy" validate "$scratch/cluster.alloy"
+    "$scratch/usr/bin/alloy" validate "$scratch/control.alloy"
+    "$scratch/usr/bin/alloy" validate --stability.level=experimental node.alloy
+    render cluster "$@" | python3 -B apply-cluster.py check
+    render node-policy | apply --dry-run=server -f - -o name
+)
+
+deploy_cluster() {
+    validate "$@"
+    for feature in "$@"; do
+        if [[ $feature == --pg ]]; then
+            python3 -B pg-secret.py | apply -f - -o name
+        fi
+    done
+    render cluster "$@" | python3 -B apply-cluster.py apply
+    kubectl -n observability rollout status deployment/alloy-cluster --timeout=180s
+    kubectl -n observability get pod -l observability.egon.top/component=alloy-cluster -o wide
+    kubectl auth can-i get nodes --subresource=metrics --as=system:serviceaccount:observability:alloy-cluster
+    [[ $(kubectl auth can-i delete persistentvolumeclaims -n data-prod --as=system:serviceaccount:observability:alloy-cluster 2>/dev/null || true) == no ]]
+}
+
+node_payload() {
+    render node | jq --arg kind "$1" '.items |= map(select(.kind == $kind))'
+}
+
+prepare_node_namespace() {
+    if kubectl get namespace observability-node --ignore-not-found -o name | grep -q .; then
+        [[ $(kubectl get namespace observability-node -o jsonpath='{.metadata.labels.app\.kubernetes\.io/part-of}') == pveprod-stage12-node ]]
+    fi
+    render node-policy | apply -f - -o name
+    node_payload Namespace | apply -f - -o name
+    node_payload NetworkPolicy | apply -f - -o name
+    node_payload CiliumNetworkPolicy | apply -f - -o name
+    image=$(render node | jq -er '.items[] | select(.kind == "DaemonSet") | .spec.template.spec.containers[0].image')
+    if kubectl -n observability-node run stage12-denied-proof --image="$image" --restart=Never --dry-run=server -o name > /dev/null 2>"$scratch/denied"; then
+        printf 'The node-agent admission policy allowed an unregistered Pod\n' >&2
+        return 1
+    fi
+    grep -q 'Only the DaemonSet controller may create a registered node collector pod' "$scratch/denied"
+    kubectl -n observability get secret stage12-harbor-pull -o json | jq '
+      {apiVersion:"v1",kind:"Secret",
+       metadata:{name:"stage12-harbor-pull",namespace:"observability-node",
+                 labels:{"app.kubernetes.io/part-of":"pveprod-stage12-node"}},
+       type:.type,data:.data}' | apply -f - -o name
+    node_payload ServiceAccount | apply -f - -o name
+    node_payload ConfigMap | apply -f - -o name
+}
+
+install_host() {
+    local node=$1 ip=$2
+    tar -cf - install-node-host cnpl_stage12_node_agent.cil node-os-metrics |
+      ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
+        -i "$HOME/.ssh/cnpl_pve9_deploy" "ops@$ip" \
+        "set -eu; tmp=\$(mktemp -d); trap 'rm -rf -- \"\$tmp\"' EXIT; tar -C \"\$tmp\" -xf -; \
+         sudo -n bash \"\$tmp/install-node-host\" '$node'"
+}
+
+deploy_node() {
+    scratch=$(mktemp -d)
+    trap 'rm -rf -- "$scratch"' EXIT
+    namespace_exists=$(kubectl get namespace observability-node --ignore-not-found -o name)
+    if [[ -n $namespace_exists ]]; then
+        [[ $(kubectl get namespace observability-node -o jsonpath='{.metadata.labels.app\.kubernetes\.io/part-of}') == pveprod-stage12-node ]]
+    else
+        prepare_node_namespace
+    fi
+    python3 -B -c 'import render; print(*(f"{node} {ip}" for node, ip in render.ALL_NODES.items()), sep="\n")' |
+      while read -r node ip; do
+        install_host "$node" "$ip"
+      done
+    if [[ -n $namespace_exists ]]; then prepare_node_namespace; fi
+    node_payload DaemonSet | apply --dry-run=server -f - -o name
+    node_payload DaemonSet | apply -f - -o name
+    kubectl -n observability-node rollout status daemonset/alloy-node --timeout=240s
+    kubectl -n observability-node get pods -l observability.egon.top/component=alloy-node -o wide
+    kubectl -n observability-node get daemonset/alloy-node -o json |
+      jq -e '.status.desiredNumberScheduled == 10 and .status.numberReady == 10'
+}
+
+deploy_redis() {
+    render redis | apply --dry-run=server -f - -o name
+    jq -en --slurpfile dev <(kubectl -n data-test get secret redis-test-insight-auth -o json) \
+      --slurpfile prod <(kubectl -n data-prod get secret redis-prod-insight-auth -o json) '
+        if ([$dev[0].data.username,$dev[0].data.password,$prod[0].data.username,$prod[0].data.password]
+              | all(type=="string" and length>0)) then
+          {apiVersion:"v1",kind:"Secret",type:"Opaque",
+           metadata:{name:"stage12-redis-observation",namespace:"observability",
+                     labels:{"app.kubernetes.io/part-of":"pveprod-stage12"}},
+           data:{test_username:$dev[0].data.username,test_password:$dev[0].data.password,
+                 prod_username:$prod[0].data.username,prod_password:$prod[0].data.password}}
+        else error("Approved Redis credentials unavailable") end
+      ' | apply -f - -o name
+    render redis | apply -f - -o name
+    kubectl -n observability rollout status deployment/stage12-redis-observer --timeout=180s
+}
+
+case "${1:-}" in
+    validate) shift; validate "$@" ;;
+    cluster) shift; deploy_cluster "$@" ;;
+    node) shift; [[ $# -eq 0 ]]; deploy_node ;;
+    redis) shift; [[ $# -eq 0 ]]; deploy_redis ;;
+    *) printf 'Usage: %s {validate [--platform] [--pg] [--velero] | cluster [--platform] [--pg] [--velero] | node | redis}\n' "$0" >&2; exit 2 ;;
+esac

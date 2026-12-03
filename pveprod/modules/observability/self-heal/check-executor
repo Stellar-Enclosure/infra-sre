@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+export KUBECONFIG="$HOME/.kube/pveprod-07-04.conf"
+kube() { kubectl --request-timeout=12s "$@"; }
+observer=system:serviceaccount:observability:stage12-self-heal
+[[ $(hostname -s) == admin && $(id -un) == ops ]]
+[[ $(kube get namespace kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]]
+[[ $(kube auth can-i --as="$observer" delete pvc -n data-prod) == no ]]
+[[ $(kube auth can-i --as="$observer" delete pods -n data-prod) == no ]]
+[[ $(kube auth can-i --as="$observer" delete pods -n baseline-test) == yes ]]
+live=$(kube -n baseline-test get pods -l app.kubernetes.io/name=baseline-java \
+       --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')
+[[ -n $live ]]
+scratch=$(mktemp -d)
+first="stage12-evicted-$(openssl rand -hex 5)"
+second="stage12-cooldown-$(openssl rand -hex 5)"
+fwd=()
+created=()
+fixture_state=0
+cleanup() {
+    if (( ${#fwd[@]} )); then kill "${fwd[@]}" 2>/dev/null || true; fi
+    if (( ${#created[@]} )); then kube -n baseline-test delete pod "${created[@]}" --ignore-not-found --wait=false >/dev/null || true; fi
+    if (( fixture_state )); then
+        kube -n observability get cm stage12-self-heal-state -o json | jq -c '
+          [{"op":"test","path":"/metadata/resourceVersion","value":.metadata.resourceVersion},
+           {"op":"test","path":"/data/node-cleanup.infra02","value":.data["node-cleanup.infra02"]},
+           {"op":"remove","path":"/data/node-cleanup.infra02"}]' >"$scratch/remove-circuit.json"
+        kube -n observability patch cm stage12-self-heal-state --type=json \
+          --patch-file="$scratch/remove-circuit.json" -o name >/dev/null || true
+    fi
+    rm -rf -- "$scratch"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+if kube -n baseline-test delete pod "$live" --as="$observer" --dry-run=server -o name >"$scratch/deny" 2>&1; then
+    printf 'Admission unexpectedly allowed a live Demo Pod deletion\n' >&2
+    exit 1
+fi
+grep -Fq 'Stage 12 can delete only terminal Evicted Demo Pods' "$scratch/deny"
+printf 'Executor denied deletion of PVC, data Pod and Live Demo Pod\n'
+
+kubectl -n observability port-forward --address=127.0.0.1 svc/alertmanager 19093:9093 >"$scratch/am" 2>&1 &
+fwd+=("$!")
+kubectl -n observability port-forward --address=127.0.0.1 svc/stage12-self-heal 18443:8443 >"$scratch/heal" 2>&1 &
+fwd+=("$!")
+host=stage12-self-heal.observability.svc.cluster.local
+ca="$HOME/.cnpl-pki/root/ca.crt"
+auth="$HOME/.cnpl-secrets/stage12-self-heal/token"
+[[ -f $auth && $(stat -c %a "$auth") == 600 ]]
+{ printf 'Authorization: Bearer '; cat "$auth"; } >"$scratch/header"
+for (( attempt=0; attempt<20; attempt++ )); do
+    if curl --silent --fail --max-time 2 http://127.0.0.1:19093/-/ready >/dev/null &&
+       grep -q 'Forwarding from 127.0.0.1:18443' "$scratch/heal"; then break; fi
+    sleep 0.5
+done
+grep -q 'Forwarding from 127.0.0.1:18443' "$scratch/heal"
+
+create_fixture() {
+    local name=$1
+    cat <<YAML | kube create -f - -o name
+apiVersion: v1
+kind: Pod
+metadata:
+  name: $name
+  namespace: baseline-test
+  labels: {app.kubernetes.io/part-of: pveprod-stage12}
+spec:
+  schedulingGates: [{name: observability.egon.top/drill}]
+  nodeSelector: {kubernetes.io/hostname: worker01}
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: probe
+      image: harbor.k8s.internal.egon.top/stage12-observability/curl:8.23.0@sha256:3b8fde20978e330b401837f24b871ebe2c8d14ff7f07b87990bcd832588a1a75
+      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {cpu: 100m, memory: 32Mi}
+YAML
+    created+=("$name")
+    kube -n baseline-test patch pod "$name" --subresource=status --type=merge \
+      -p='{"status":{"phase":"Failed","reason":"Evicted","message":"Stage 12 gated test fixture"}}' -o name
+}
+
+create_fixture "$first"
+python3 - "$first" >"$scratch/first.json" <<'PY'
+import datetime as dt
+import json
+import sys
+
+now = dt.datetime.now(dt.timezone.utc)
+print(json.dumps([{"labels": {"alertname": "EvictedPodAccumulation", "severity": "warning",
+                             "namespace": "baseline-test", "pod": sys.argv[1], "env": "test",
+                             "cluster": "pveprod-07-04", "component": "node"},
+                   "annotations": {"summary": "Stage 12 scoped Evicted Pod drill"},
+                   "startsAt": now.isoformat(), "endsAt": (now + dt.timedelta(minutes=2)).isoformat()}]))
+PY
+curl --silent --show-error --fail --max-time 5 -H 'Content-Type: application/json' \
+    --data-binary @"$scratch/first.json" http://127.0.0.1:19093/api/v2/alerts > /dev/null
+started=$(date +%s)
+kube -n baseline-test wait --for=delete "pod/$first" --timeout=55s
+printf 'Alertmanager request cleaned gated Evicted Pod in %s seconds\n' "$(( $(date +%s) - started ))"
+
+direct() {
+    curl --silent --show-error --fail --max-time 7 --cacert "$ca" \
+       --connect-to "$host:8443:127.0.0.1:18443" --header @"$scratch/header" \
+       -H 'Content-Type: application/json' --data-binary "$1" "https://$host:8443/alert" >/dev/null
+}
+create_fixture "$second"
+direct '{"alerts":[{"status":"firing","labels":{"alertname":"EvictedPodAccumulation","namespace":"baseline-test"}}]}'
+[[ $(kube -n baseline-test get pod "$second" -o jsonpath='{.status.reason}') == Evicted ]]
+kube -n observability logs deploy/stage12-self-heal --tail=60 | grep '"result": "cooldown"'
+
+current=$(kube -n observability get cm stage12-self-heal-state -o json)
+jq -e '.data != null and (.data|has("node-cleanup.infra02")|not)' <<<"$current" >/dev/null
+jq -c '[{"op":"test","path":"/metadata/resourceVersion","value":.metadata.resourceVersion},
+    {"op":"add","path":"/data/node-cleanup.infra02","value":"{\"failures\":3,\"next\":0}"}]' \
+    <<<"$current" >"$scratch/circuit.json"
+kube -n observability patch cm stage12-self-heal-state --type=json --patch-file="$scratch/circuit.json" -o name >/dev/null
+fixture_state=1
+direct '{"alerts":[{"status":"firing","labels":{"alertname":"NodeDiskAlmostFull","node":"infra02","mountpoint":"/"}},{"status":"firing","labels":{"alertname":"DeletePVC","namespace":"data-prod"}}]}'
+kube -n observability logs deploy/stage12-self-heal --tail=60 | grep -E '"result": "(circuit-open|not-allowlisted)"'
+
+curl --silent --show-error --fail --max-time 5 http://127.0.0.1:19093/api/v2/alerts | jq -er '
+  .[] | select(.labels.alertname=="Stage12SelfHealReceipt" and .labels.action=="evicted-pods" and .labels.result=="success")
+  | {receipt:.labels.result, action:.labels.action, target:.labels.instance, startsAt} '

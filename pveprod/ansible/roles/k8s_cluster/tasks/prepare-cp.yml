@@ -1,0 +1,70 @@
+---
+- name: 创建控制平面的静态 Pod、PKI、etcd 和 systemd 配置目录
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /etc/kubernetes/manifests, mode: "0700"}
+    - {path: /etc/kubernetes/pki, mode: "0700"}
+    - {path: /var/lib/etcd, mode: "0700"}
+    - {path: /etc/systemd/system/kubelet.service.d, mode: "0755"}
+
+- name: 将静态 Kubernetes 容器与 CoreDNS 指向已核对的摘要
+  ansible.builtin.template:
+    src: component-image.yaml.j2
+    dest: "{{ k8s_cluster_kubelet_patch_dir }}/{{ 'corednsdeployment' if k8s_cluster_patch_component == 'coredns' else k8s_cluster_patch_component }}.yaml"
+    owner: root
+    group: root
+    mode: "0600"
+  vars:
+    k8s_cluster_patch_component: "{{ item.key.rsplit(':', 1)[0].rsplit('/', 1)[1] }}"
+  loop: "{{ pveprod_0704_kubeadm_images | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when:
+    - k8s_cluster_patch_component != 'pause'
+    - k8s_cluster_patch_component != 'coredns' or inventory_hostname == 'cp01'
+
+- name: 读取本地生效的 SELinux 路径规则
+  ansible.builtin.command: semanage fcontext -l -C
+  register: k8s_cluster_selinux_rules
+  changed_when: false
+
+- name: 为 Kubernetes PKI、etcd 及静态 Pod kubeconfig hostPath 配置持久标签
+  ansible.builtin.command:
+    argv:
+      - semanage
+      - fcontext
+      - "{{ '-m' if existing_rule else '-a' }}"
+      - -t
+      - container_file_t
+      - "{{ item }}"
+  vars:
+    existing_rule: "{{ k8s_cluster_selinux_rules.stdout_lines | select('match', '^' ~ (item | regex_escape) ~ '\\s+') | first | default('') }}"
+  loop:
+    - /etc/kubernetes/pki(/.*)?
+    - '/etc/kubernetes/(controller-manager|scheduler|kube-vip|super-admin)\.conf'
+    - /var/lib/etcd(/.*)?
+  when: "'object_r:container_file_t:' not in existing_rule"
+
+- name: 恢复新建控制平面目录的 SELinux 标签
+  ansible.builtin.command:
+    argv: [restorecon, -RF, /etc/kubernetes, /var/lib/etcd]
+  changed_when: false
+
+- name: kubeadm 准备好静态 Pod 文件后在 kubelet 启动时恢复持久标签
+  ansible.builtin.copy:
+    src: 20-pveprod-07-04-selinux.conf
+    dest: /etc/systemd/system/kubelet.service.d/20-pveprod-07-04-selinux.conf
+    owner: root
+    group: root
+    mode: "0644"
+  register: k8s_cluster_kubelet_drop_in
+
+- name: 重读 kubelet unit
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: k8s_cluster_kubelet_drop_in.changed

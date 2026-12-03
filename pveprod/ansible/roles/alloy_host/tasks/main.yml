@@ -1,0 +1,270 @@
+---
+- name: Verify registered host, platform and ingest inputs
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname in alloy_host_journal_map
+      - ansible_facts.hostname | lower == inventory_hostname
+      - ansible_facts.architecture == 'x86_64'
+      - >-
+        (inventory_hostname == 'prodpve92' and ansible_facts.distribution == 'Debian'
+         and ansible_facts.distribution_major_version == '13') or
+        (inventory_hostname != 'prodpve92' and ansible_facts.distribution == 'Rocky'
+         and ansible_facts.distribution_major_version == '10'
+         and ansible_facts.selinux.status == 'enabled' and ansible_facts.selinux.mode == 'enforcing')
+      - alloy_host_ingest_url == 'https://ingest.k8s.internal.egon.top'
+      - alloy_host_ingest_credential.username | length > 0
+      - alloy_host_ingest_credential.password | length > 24
+  no_log: true
+
+- name: Confirm strict HTTPS ingest ingress before installation
+  ansible.builtin.command:
+    argv: [python3, -c, "{{ lookup('ansible.builtin.file', role_path + '/files/ingest-check.py') }}"]
+    stdin: >-
+      {{ {'username': alloy_host_ingest_credential.username, 'password': alloy_host_ingest_credential.password,
+          'ca': lookup('ansible.builtin.file', alloy_host_ca, rstrip=False), 'host': inventory_hostname} | to_json }}
+    expand_argument_vars: false
+  no_log: true
+  changed_when: false
+  failed_when: false
+  register: alloy_host_ingest_check
+  until: alloy_host_ingest_check.rc == 0
+  retries: 8
+  delay: 5
+
+- name: Require successful strict TLS and authenticated Loki push on every host
+  ansible.builtin.assert:
+    that: alloy_host_ingest_check.rc == 0
+    fail_msg: >-
+      Stage 12 guarded ingest probe failed (rc={{ alloy_host_ingest_check.rc | default('module') }})
+      {{ (alloy_host_ingest_check.stderr | default('') | regex_findall('(?:SSLError|SSLCertVerificationError|JSONDecodeError|SyntaxError|TimeoutError|ConnectionResetError|RemoteDisconnected|HTTP [0-9]{3}|Unexpected Stage 12 ingest VIP)')) | join(' ') }}
+
+- name: Read installed Alloy version without replacing a foreign release
+  ansible.builtin.command:
+    argv: "{{ ['dpkg-query', '-W', '-f=${Version}', 'alloy'] if inventory_hostname == 'prodpve92' else ['rpm', '-q', '--qf', '%{VERSION}-%{RELEASE}', 'alloy'] }}"
+  register: alloy_host_installed
+  failed_when: alloy_host_installed.rc not in [0, 1]
+  changed_when: false
+
+- name: Guard against modifying an existing unmanaged Alloy installation
+  ansible.builtin.stat:
+    path: /var/lib/cnpl-stage12-host-alloy/owner
+    follow: false
+  register: alloy_host_existing_role
+
+- name: Require compatible and owned Alloy version if already installed
+  ansible.builtin.assert:
+    that:
+      - alloy_host_installed.rc == 1 or alloy_host_installed.stdout == alloy_host_version
+      - alloy_host_installed.rc == 1 or (alloy_host_existing_role.stat.isreg | default(false) and alloy_host_existing_role.stat.uid == 0)
+
+- name: Prepare private host staging directories
+  ansible.builtin.file:
+    path: /var/lib/cnpl-stage12-host-alloy
+    state: directory
+    owner: root
+    group: root
+    mode: '0750'
+
+- name: Record the package installation owner before a recoverable partial install
+  ansible.builtin.copy:
+    content: "cnpl-pveprod-stage12\n"
+    dest: /var/lib/cnpl-stage12-host-alloy/owner
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Stage and install the exact distribution package
+  ansible.builtin.include_tasks: package.yml
+  when: alloy_host_installed.rc == 1
+
+- name: Limit GitLab log access to registered file paths
+  ansible.builtin.include_tasks: gitlab.yml
+  when: inventory_hostname == 'gitlab'
+
+- name: Verify loopback-only native Harbor metrics
+  ansible.builtin.include_tasks: harbor.yml
+  when: inventory_hostname == 'harbor'
+
+- name: Prepare local DNS statistics and chrony metrics
+  ansible.builtin.include_tasks: dns.yml
+  when: inventory_hostname == 'dns'
+
+- name: Prepare ProdPVE92 metrics exporter and textfile data
+  ansible.builtin.include_tasks: pve.yml
+  when: inventory_hostname == 'prodpve92'
+
+- name: Prepare the admin read-only storage metrics textfile directory
+  ansible.builtin.file:
+    path: /var/lib/cnpl-stage12-admin-textfile
+    state: directory
+    owner: root
+    group: alloy
+    mode: '0750'
+  when: inventory_hostname == 'admin'
+
+- name: Restrict Alloy configuration directory
+  ansible.builtin.file:
+    path: /etc/alloy
+    state: directory
+    owner: root
+    group: alloy
+    mode: '0750'
+
+- name: Keep ProdPVE92's resolver override private to Alloy
+  ansible.builtin.copy:
+    content: |
+      127.0.0.1 localhost
+      ::1 localhost ip6-localhost ip6-loopback
+      125.94.244.47 ProdPVE92.mgmt.internal.egon.top ProdPVE92
+      172.22.92.201 ingest.k8s.internal.egon.top
+    dest: /etc/alloy/cnpl-stage12-hosts
+    owner: root
+    group: root
+    mode: '0644'
+  when: inventory_hostname == 'prodpve92'
+
+- name: Copy public internal CA for strict ingest TLS
+  ansible.builtin.copy:
+    src: "{{ alloy_host_ca }}"
+    dest: /etc/alloy/cnpl-stage12-ca.crt
+    owner: root
+    group: alloy
+    mode: '0640'
+  register: alloy_host_ca_copy
+
+- name: Install host-specific credentials as root-only files
+  ansible.builtin.copy:
+    content: "{{ item.password }}"
+    dest: "{{ item.path }}"
+    owner: root
+    group: root
+    mode: '0600'
+  loop: >-
+    {{ [{'password': alloy_host_ingest_credential.password, 'path': '/etc/alloy/cnpl-stage12.password'}] +
+       ([{'password': alloy_host_nexus_monitor.password, 'path': '/etc/alloy/cnpl-stage12-nexus.password'}]
+       if inventory_hostname == 'nexus' and alloy_host_nexus_monitor is defined else []) }}
+  no_log: true
+  diff: false
+  register: alloy_host_secret_copy
+
+- name: Render and validate collector configuration
+  ansible.builtin.template:
+    src: config.alloy.j2
+    dest: /etc/alloy/cnpl-stage12.alloy
+    owner: root
+    group: alloy
+    mode: '0640'
+    validate: /usr/bin/alloy validate --stability.level=experimental %s
+  no_log: true
+  diff: false
+  register: alloy_host_config
+
+- name: Prepare a private WAL mount point
+  ansible.builtin.file:
+    path: "{{ alloy_host_wal_path }}"
+    state: directory
+    mode: '0750'
+
+- name: Reconcile the fixed-size WAL image without touching unrelated data
+  ansible.builtin.script:
+    cmd: "wal-prepare {{ alloy_host_wal_image }} {{ alloy_host_wal_bytes }}"
+  register: alloy_host_wal_create
+  changed_when: "'created cnpl-alloy-wal' in alloy_host_wal_create.stdout"
+
+- name: Declare the WAL mount
+  ansible.builtin.template:
+    src: wal.mount.j2
+    dest: /etc/systemd/system/var-lib-cnplalloywal.mount
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Mount the bounded WAL before Alloy can start
+  ansible.builtin.systemd_service:
+    name: var-lib-cnplalloywal.mount
+    daemon_reload: true
+    state: started
+
+- name: Verify the WAL path is the dedicated filesystem
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      source=$(findmnt --mountpoint {{ alloy_host_wal_path | quote }} -n -o SOURCE)
+      [[ $source =~ ^/dev/loop[0-9]+$ ]]
+      [[ $(losetup -n -O BACK-FILE "$source") == {{ alloy_host_wal_image | quote }} ]]
+      findmnt --mountpoint {{ alloy_host_wal_path | quote }} -n -o FSTYPE,OPTIONS
+    executable: /bin/bash
+  register: alloy_host_wal_mount
+  changed_when: false
+  failed_when: >-
+    alloy_host_wal_mount.rc != 0 or not alloy_host_wal_mount.stdout.startswith('ext4 ') or
+    not ('nodev' in alloy_host_wal_mount.stdout and 'nosuid' in alloy_host_wal_mount.stdout and 'noexec' in alloy_host_wal_mount.stdout)
+
+- name: Delegate only the WAL mount root to Alloy
+  ansible.builtin.file:
+    path: "{{ alloy_host_wal_path }}"
+    state: directory
+    owner: alloy
+    group: alloy
+    mode: '0750'
+
+- name: Install Alloy systemd drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/alloy.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install pinned service invocation and local security controls
+  ansible.builtin.template:
+    src: alloy-host.conf.j2
+    dest: /etc/systemd/system/alloy.service.d/90-cnpl-stage12.conf
+    owner: root
+    group: root
+    mode: '0644'
+  register: alloy_host_dropin
+
+- name: Enable Alloy and restart only when its deployment inputs changed
+  ansible.builtin.systemd_service:
+    name: alloy.service
+    daemon_reload: true
+    enabled: true
+    state: >-
+      {{ 'restarted' if (alloy_host_dropin.changed or alloy_host_config.changed or alloy_host_secret_copy.changed or alloy_host_ca_copy.changed) else 'started' }}
+
+- name: Verify the localhost-only Alloy readiness endpoint
+  ansible.builtin.uri:
+    url: http://127.0.0.1:12345/-/ready
+    status_code: [200]
+    use_proxy: false
+  register: alloy_host_ready
+  until: alloy_host_ready.status == 200
+  retries: 15
+  delay: 2
+
+- name: Read bounded WAL and Alloy runtime status
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      systemctl show alloy.service --property=ActiveState,SubState,MemoryCurrent,MemoryMax
+      stat -c 'wal_backing_bytes=%s' {{ alloy_host_wal_image | quote }}
+      df -B1 --output=size,used {{ alloy_host_wal_path | quote }} | tail -n 1
+      /usr/bin/alloy validate --stability.level=experimental /etc/alloy/cnpl-stage12.alloy
+    executable: /bin/bash
+  register: alloy_host_runtime
+  changed_when: false
+  when: alloy_host_proof_marker is defined
+
+- name: Report the controlled local runtime evidence
+  ansible.builtin.debug:
+    var: alloy_host_runtime.stdout_lines
+  when: alloy_host_proof_marker is defined
+
+- name: Emit a single benign journal sample for runtime acceptance
+  ansible.builtin.command:
+    argv: [logger, -t, cnpl-stage12-alloy-proof, --, "{{ alloy_host_proof_marker }}"]
+  when:
+    - alloy_host_proof_marker is defined
+    - alloy_host_proof_marker is match('^cnpl-stage12-host-proof-[a-f0-9]{16}$')
+  changed_when: false

@@ -1,0 +1,20 @@
+{{- $names := list "baseline-spa" -}}
+{{- if .Values.rollout.enabled -}}
+{{- $names = list "baseline-spa-stable" "baseline-spa-canary" -}}
+{{- end -}}
+{{- range $name := $names }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/name: baseline-spa
+spec:
+  selector:
+    app.kubernetes.io/name: baseline-spa
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+{{- end }}

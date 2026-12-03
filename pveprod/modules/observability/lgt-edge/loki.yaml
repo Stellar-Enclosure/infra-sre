@@ -1,0 +1,131 @@
+deploymentMode: Monolithic
+imagePullSecrets:
+  - name: stage12-harbor-pull
+loki:
+  auth_enabled: false
+  image:
+    registry: harbor.k8s.internal.egon.top
+    repository: stage12-observability/loki
+    tag: 3.7.10
+    digest: sha256:6d789ab9a603ee4429d0fdc4d11512bf2423e8a8c5fc898a9e5aa2d8471ce459
+  enableServiceLinks: false
+  schemaConfig:
+    configs:
+      - from: "2026-01-01"
+        store: tsdb
+        object_store: s3
+        schema: v13
+        index:
+          prefix: index_
+          period: 24h
+  storage:
+    type: s3
+    bucketNames:
+      chunks: cnpl-12-loki
+      ruler: cnpl-12-loki
+      admin: cnpl-12-loki
+  config: |
+    auth_enabled: false
+    analytics:
+      reporting_enabled: false
+    server:
+      http_listen_port: 3100
+      grpc_listen_port: 9095
+    common:
+      path_prefix: /var/loki
+      replication_factor: 1
+      ring:
+        kvstore:
+          store: inmemory
+    schema_config:
+      {{- toYaml .Values.loki.schemaConfig | nindent 2 }}
+    storage_config:
+      aws:
+        endpoint: s3.svc.internal.egon.top:443
+        region: us-east-1
+        bucketnames: cnpl-12-loki
+        s3forcepathstyle: true
+        insecure: false
+        http_config:
+          ca_file: /etc/stage12-ca/ca.crt
+          insecure_skip_verify: false
+      tsdb_shipper:
+        active_index_directory: /var/loki/tsdb-index
+        cache_location: /var/loki/tsdb-cache
+    ingester:
+      wal:
+        enabled: true
+        dir: /var/loki/wal
+        replay_memory_ceiling: 384MB
+    compactor:
+      working_directory: /var/loki/compactor
+      retention_enabled: true
+      delete_request_store: s3
+      retention_delete_worker_count: 10
+    limits_config:
+      retention_period: 336h
+      allow_structured_metadata: true
+      ingestion_rate_mb: 4
+      ingestion_burst_size_mb: 8
+      max_query_parallelism: 8
+      tsdb_max_query_parallelism: 16
+    querier:
+      max_concurrent: 4
+    ruler:
+      enable_api: false
+test:
+  enabled: false
+gateway:
+  enabled: false
+lokiCanary:
+  enabled: false
+sidecar:
+  rules:
+    enabled: false
+serviceAccount:
+  automountServiceAccountToken: false
+singleBinary:
+  replicas: 1
+  podLabels:
+    observability.egon.top/component: loki
+  resources:
+    requests:
+      cpu: 125m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 768Mi
+  extraEnvFrom:
+    - secretRef:
+        name: cnpl-12-loki-rgw
+  extraVolumes:
+    - name: rgw-ca
+      configMap:
+        name: stage12-internal-ca
+  extraVolumeMounts:
+    - name: rgw-ca
+      mountPath: /etc/stage12-ca
+      readOnly: true
+  persistence:
+    enabled: true
+    enableStatefulSetAutoDeletePVC: false
+    storageClass: ceph-rbd
+    size: 2Gi
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: kubernetes.io/hostname
+                operator: In
+                values: [infra01, infra02, worker01, worker02]
+read:
+  replicas: 0
+write:
+  replicas: 0
+backend:
+  replicas: 0
+chunksCache:
+  enabled: false
+resultsCache:
+  enabled: false

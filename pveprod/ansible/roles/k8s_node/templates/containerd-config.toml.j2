@@ -1,0 +1,40 @@
+# Managed by cnpl pveprod Ansible role: k8s_node (containerd 2.4.x version = 4)
+version = 4
+root = '/var/lib/containerd'
+state = '/run/containerd'
+imports = ['/etc/containerd/conf.d/*.toml']
+
+[plugins]
+  [plugins.'io.containerd.cri.v1.images']
+    snapshotter = 'overlayfs'
+    disable_snapshot_annotations = true
+    discard_unpacked_layers = false
+    max_concurrent_downloads = 3
+
+    [plugins.'io.containerd.cri.v1.images'.pinned_images]
+      sandbox = '{{ k8s_node_sandbox_image }}'
+
+    [plugins.'io.containerd.cri.v1.images'.registry]
+      config_path = '{{ k8s_node_containerd_certs_dir }}'
+
+  [plugins.'io.containerd.cri.v1.runtime']
+    enable_selinux = true
+    selinux_category_range = 1024
+    max_container_log_line_size = 16384
+    enable_unprivileged_ports = true
+    enable_unprivileged_icmp = true
+
+    [plugins.'io.containerd.cri.v1.runtime'.containerd]
+      default_runtime_name = 'runc'
+
+      [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes]
+        [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc]
+          runtime_type = 'io.containerd.runc.v2'
+
+          [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]
+            SystemdCgroup = true
+
+    [plugins.'io.containerd.cri.v1.runtime'.cni]
+      bin_dirs = ['/opt/cni/bin']
+      conf_dir = '/etc/cni/net.d'
+      max_conf_num = 1

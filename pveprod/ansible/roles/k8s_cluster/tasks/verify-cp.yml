@@ -1,0 +1,81 @@
+---
+- name: 等待本机直连 API readyz
+  ansible.builtin.command:
+    argv: "{{ k8s_cluster_kubectl_local + ['get', '--raw=/readyz'] }}"
+  register: k8s_cluster_api_local
+  until: k8s_cluster_api_local.rc == 0 and k8s_cluster_api_local.stdout == 'ok'
+  retries: 30
+  delay: 3
+  changed_when: false
+
+- name: 签发该控制平面的 kube-vip 证书且保留已有身份
+  ansible.builtin.shell: |
+    set -euo pipefail
+    umask 077
+    tmp=$(mktemp "$CNPL_0704_STATE/kube-vip.XXXXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    kubeadm kubeconfig user --config "$CNPL_0704_STATE/init.yaml" \
+      --client-name "$CNPL_0704_CLIENT" --org "$CNPL_0704_GROUP" >"$tmp"
+    install -m 0600 "$tmp" "$CNPL_0704_KUBECONFIG"
+  args:
+    executable: /bin/bash
+    creates: "{{ k8s_cluster_vip_kubeconfig }}"
+  environment:
+    CNPL_0704_STATE: "{{ k8s_cluster_host_state }}"
+    CNPL_0704_CLIENT: "{{ k8s_cluster_vip_lease }}:{{ inventory_hostname }}"
+    CNPL_0704_GROUP: "{{ k8s_cluster_vip_group }}"
+    CNPL_0704_KUBECONFIG: "{{ k8s_cluster_vip_kubeconfig }}"
+  no_log: true
+
+- name: 应用 kube-vip 身份文件的 SELinux 标签
+  ansible.builtin.command:
+    argv: [restorecon, -F, "{{ k8s_cluster_vip_kubeconfig }}"]
+  changed_when: false
+
+- name: 确认新身份可续约本集群 Lease 且不能列出 Secret 或修改 Node
+  ansible.builtin.command:
+    argv:
+      - kubectl
+      - "--kubeconfig={{ k8s_cluster_vip_kubeconfig }}"
+      - "--server=https://{{ ansible_host }}:6443"
+      - --request-timeout=10s
+      - auth
+      - can-i
+      - "{{ item.verb }}"
+      - "{{ item.resource }}"
+      - -n
+      - kube-system
+  loop:
+    - {verb: get, resource: "leases.coordination.k8s.io/{{ k8s_cluster_vip_lease }}", allowed: "yes"}
+    - {verb: update, resource: "leases.coordination.k8s.io/{{ k8s_cluster_vip_lease }}", allowed: "yes"}
+    - {verb: create, resource: leases.coordination.k8s.io, allowed: "yes"}
+    - {verb: list, resource: secrets, allowed: "no"}
+    - {verb: patch, resource: "nodes/{{ inventory_hostname }}", allowed: "no"}
+  register: k8s_cluster_vip_rights
+  changed_when: false
+  failed_when: k8s_cluster_vip_rights.stdout | trim != item.allowed
+
+- name: 调整 kube-vip 使用仅授权 Lease 的本机证书身份
+  ansible.builtin.template:
+    src: kube-vip.yaml.j2
+    dest: "{{ k8s_cluster_vip_manifest }}"
+    owner: root
+    group: root
+    mode: "0600"
+  vars:
+    k8s_cluster_vip_auth_path: "{{ k8s_cluster_vip_kubeconfig }}"
+
+- name: 等待本机镜像 Pod 使用新身份并启动
+  ansible.builtin.command:
+    argv: >-
+      {{ k8s_cluster_kubectl_local + ['-n', 'kube-system', 'get', 'pod',
+      'kube-vip-' ~ inventory_hostname, '-o',
+      'jsonpath={.spec.volumes[?(@.name=="kubeconfig")].hostPath.path}{" "}{.status.containerStatuses[?(@.name=="kube-vip")].ready}'] }}
+  register: k8s_cluster_running_vip
+  until: k8s_cluster_running_vip.rc == 0 and k8s_cluster_running_vip.stdout == (k8s_cluster_vip_kubeconfig ~ ' true')
+  delay: 3
+  retries: 45
+  changed_when: false
+
+- name: 验收当前三节点推进进度中的 etcd 健康和端点
+  ansible.builtin.include_tasks: verify-etcd.yml

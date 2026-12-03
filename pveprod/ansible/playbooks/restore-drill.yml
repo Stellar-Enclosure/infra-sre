@@ -1,0 +1,249 @@
+---
+# restore-drill.yml: 基础服务隔离恢复演练（全部恢复到临时目录，不覆盖任何在用文件）。
+# 覆盖范围：DNS、内部 CA（含秘密材料）、GitLab CE、Nexus、Harbor。
+# 前提：playbooks/backup.yml 已成功执行。可重复运行，结束时自动清理临时目录。
+
+- name: 隔离恢复演练 1：内部 DNS（dns）
+  hosts: dns
+  gather_facts: false
+  become: true
+  vars:
+    drill_dir: /var/tmp/cnpl-restore-drill
+    zones:
+      - internal.egon.top
+      - 92.22.172.in-addr.arpa
+  tasks:
+    - name: DNS 隔离恢复与一致性检查
+      block:
+        - name: 清空演练临时目录
+          ansible.builtin.file:
+            path: "{{ drill_dir }}"
+            state: absent
+
+        - name: 从 restic 仓库恢复 dns 最新快照到临时目录
+          ansible.builtin.shell: |
+            set -euo pipefail
+            set -a; . /etc/restic/env; set +a
+            /usr/local/bin/restic --retry-lock 10m snapshots --host dns.mgmt.internal.egon.top --latest 1 --compact
+            /usr/local/bin/restic --retry-lock 10m restore latest --host dns.mgmt.internal.egon.top --target {{ drill_dir }}
+          register: drill_dns_restore
+          changed_when: true
+
+        - name: 校验恢复出的主配置语法
+          ansible.builtin.command: named-checkconf {{ drill_dir }}/etc/named.conf
+          changed_when: false
+
+        - name: 校验恢复出的正反向区域文件可加载
+          ansible.builtin.command: named-checkzone {{ item }} {{ drill_dir }}/var/named/{{ item }}.zone
+          loop: "{{ zones }}"
+          register: drill_dns_zones
+          changed_when: false
+
+        - name: 逐字节比对恢复文件与在用文件一致
+          ansible.builtin.command: cmp {{ drill_dir }}{{ item }} {{ item }}
+          loop:
+            - /etc/named.conf
+            - /var/named/internal.egon.top.zone
+            - /var/named/92.22.172.in-addr.arpa.zone
+          changed_when: false
+
+        - name: 输出 DNS 演练结果
+          ansible.builtin.debug:
+            msg: "{{ drill_dns_restore.stdout_lines[-4:] + (drill_dns_zones.results | map(attribute='stdout_lines') | flatten | list) }}"
+      always:
+        - name: 清理 DNS 演练临时目录
+          ansible.builtin.file:
+            path: "{{ drill_dir }}"
+            state: absent
+
+- name: 隔离恢复演练 2：内部 CA、凭据与 Inventory（admin）
+  hosts: admin
+  gather_facts: false
+  become: true
+  vars:
+    drill_dir: /var/tmp/cnpl-restore-drill
+  tasks:
+    - name: admin CA 与凭据隔离恢复检查
+      block:
+        - name: 清空演练临时目录
+          ansible.builtin.file:
+            path: "{{ drill_dir }}"
+            state: absent
+
+        - name: 从 restic 仓库恢复 admin 最新快照到临时目录
+          ansible.builtin.shell: |
+            set -euo pipefail
+            set -a; . /etc/restic/env; set +a
+            /usr/local/bin/restic --retry-lock 10m snapshots --host admin.mgmt.internal.egon.top --latest 1 --compact
+            /usr/local/bin/restic --retry-lock 10m restore latest --host admin.mgmt.internal.egon.top --target {{ drill_dir }}
+          register: drill_admin_restore
+          changed_when: true
+
+        - name: 比对恢复出的 PKI、Secrets 与 Inventory 目录与在用目录一致
+          ansible.builtin.command: "diff -r {{ drill_dir }}{{ item }} {{ item }}"
+          loop:
+            - /home/ops/.cnpl-pki
+            - /home/ops/.cnpl-secrets
+            - /home/ops/cnpl-pveprod/ansible/inventories
+          changed_when: false
+
+        - name: 校验恢复出的 Root CA 指纹与仓库公开根证书一致
+          ansible.builtin.shell: |
+            set -euo pipefail
+            test "$(openssl x509 -noout -fingerprint -sha256 -in {{ drill_dir }}/home/ops/.cnpl-pki/root/ca.crt)" \
+              = "$(openssl x509 -noout -fingerprint -sha256 -in {{ playbook_dir }}/../files/pki/cnpl-lab-root-ca.crt)"
+          changed_when: false
+
+        - name: 输出 admin 演练结果
+          ansible.builtin.debug:
+            msg: "{{ drill_admin_restore.stdout_lines[-4:] }}"
+      always:
+        - name: 清理 admin 演练临时目录
+          ansible.builtin.file:
+            path: "{{ drill_dir }}"
+            state: absent
+
+- name: 隔离恢复演练 3：GitLab CE（gitlab）
+  hosts: gitlab
+  gather_facts: false
+  become: true
+  vars:
+    drill_dir: /var/tmp/cnpl-restore-drill
+  tasks:
+    - name: GitLab 隔离恢复检查
+      block:
+        - name: 清空演练临时目录
+          ansible.builtin.file:
+            path: "{{ drill_dir }}"
+            state: absent
+
+        - name: 从 restic 仓库恢复 gitlab 最新快照到临时目录
+          ansible.builtin.shell: |
+            set -euo pipefail
+            set -a; . /etc/restic/env; set +a
+            /usr/local/bin/restic --retry-lock 10m snapshots --host gitlab.svc.internal.egon.top --latest 1 --compact
+            /usr/local/bin/restic --retry-lock 10m restore latest --host gitlab.svc.internal.egon.top --target {{ drill_dir }}
+          register: drill_gitlab_restore
+          changed_when: true
+
+        - name: 逐字节比对恢复出的 gitlab.rb、gitlab-secrets.json 与证书
+          ansible.builtin.command: cmp {{ drill_dir }}{{ item }} {{ item }}
+          loop:
+            - /etc/gitlab/gitlab.rb
+            - /etc/gitlab/gitlab-secrets.json
+            - /etc/gitlab/ssl/gitlab.svc.internal.egon.top.crt
+          changed_when: false
+
+        - name: 校验恢复出的 GitLab 备份归档内容完整（含 backup_information.yml 与 db/database.sql.gz）
+          ansible.builtin.shell: |
+            set -euo pipefail
+            tarball=$(ls -1t {{ drill_dir }}/var/opt/gitlab/backups/*_gitlab_backup.tar | head -n 1)
+            test -s "$tarball"
+            tar -tf "$tarball" | grep -qE '^(\./)?backup_information\.yml$'
+            tar -tf "$tarball" | grep -qE '^(\./)?db/database\.sql\.gz$'
+            info_member=$(tar -tf "$tarball" | grep -E '^(\./)?backup_information\.yml$' | head -n 1)
+            tar -xOf "$tarball" "$info_member" | grep -E 'gitlab_version|backup_created_at'
+          register: drill_gitlab_tar
+          changed_when: false
+
+        - name: 输出 GitLab 演练结果
+          ansible.builtin.debug:
+            msg: "{{ drill_gitlab_restore.stdout_lines[-4:] + drill_gitlab_tar.stdout_lines }}"
+      always:
+        - name: 清理 GitLab 演练临时目录
+          ansible.builtin.file:
+            path: "{{ drill_dir }}"
+            state: absent
+
+- name: 隔离恢复演练 4：Nexus（nexus）
+  hosts: nexus
+  gather_facts: false
+  become: true
+  vars:
+    drill_dir: /var/tmp/cnpl-restore-drill
+  tasks:
+    - name: Nexus 隔离恢复检查
+      block:
+        - name: 清空演练临时目录
+          ansible.builtin.file:
+            path: "{{ drill_dir }}"
+            state: absent
+
+        - name: 从 restic 仓库恢复 nexus 最新快照到临时目录
+          ansible.builtin.shell: |
+            set -euo pipefail
+            set -a; . /etc/restic/env; set +a
+            /usr/local/bin/restic --retry-lock 10m snapshots --host nexus.svc.internal.egon.top --latest 1 --compact
+            /usr/local/bin/restic --retry-lock 10m restore latest --host nexus.svc.internal.egon.top --target {{ drill_dir }}
+          register: drill_nexus_restore
+          changed_when: true
+
+        - name: 校验恢复出的 Nexus H2 数据库、Blobstore 与证书文件
+          ansible.builtin.shell: |
+            set -euo pipefail
+            test -s {{ drill_dir }}/srv/nexus/data/db/nexus.mv.db
+            test -d {{ drill_dir }}/srv/nexus/data/blobs/default/content
+            cmp {{ drill_dir }}/etc/pki/cnpl-nexus/fullchain.crt /etc/pki/cnpl-nexus/fullchain.crt
+            ls -lh {{ drill_dir }}/srv/nexus/data/db/nexus.mv.db
+          register: drill_nexus_verify
+          changed_when: false
+
+        - name: 输出 Nexus 演练结果
+          ansible.builtin.debug:
+            msg: "{{ drill_nexus_restore.stdout_lines[-4:] + drill_nexus_verify.stdout_lines }}"
+      always:
+        - name: 清理 Nexus 演练临时目录
+          ansible.builtin.file:
+            path: "{{ drill_dir }}"
+            state: absent
+
+- name: 隔离恢复演练 5：Harbor（harbor）
+  hosts: harbor
+  gather_facts: false
+  become: true
+  vars:
+    drill_dir: /var/tmp/cnpl-restore-drill
+  tasks:
+    - name: Harbor 隔离恢复检查
+      block:
+        - name: 清空演练临时目录
+          ansible.builtin.file:
+            path: "{{ drill_dir }}"
+            state: absent
+
+        - name: 从 restic 仓库恢复 harbor 最新快照到临时目录
+          ansible.builtin.shell: |
+            set -euo pipefail
+            set -a; . /etc/restic/env; set +a
+            /usr/local/bin/restic --retry-lock 10m snapshots --host harbor.k8s.internal.egon.top --latest 1 --compact
+            /usr/local/bin/restic --retry-lock 10m restore latest --host harbor.k8s.internal.egon.top --target {{ drill_dir }}
+          register: drill_harbor_restore
+          changed_when: true
+
+        - name: 逐字节比对 Harbor 配置、机器人凭据与证书
+          ansible.builtin.command: cmp {{ drill_dir }}{{ item }} {{ item }}
+          loop:
+            - /opt/cnpl-harbor/harbor.yml
+            - /etc/cnpl-harbor/robots.json
+            - /etc/pki/cnpl-harbor/fullchain.crt
+          changed_when: false
+
+        - name: 校验恢复出的 Harbor PostgreSQL SQL 转储与 OCI 镜像仓库目录
+          ansible.builtin.shell: |
+            set -euo pipefail
+            test -s {{ drill_dir }}/var/tmp/cnpl-harbor-db/harbor-pg.sql
+            grep -q "CREATE DATABASE registry" {{ drill_dir }}/var/tmp/cnpl-harbor-db/harbor-pg.sql
+            test -d {{ drill_dir }}/data/registry/docker/registry/v2/repositories/bootstrap/busybox
+            test -d {{ drill_dir }}/data/registry/docker/registry/v2/repositories/business/busybox
+            wc -l {{ drill_dir }}/var/tmp/cnpl-harbor-db/harbor-pg.sql
+          register: drill_harbor_verify
+          changed_when: false
+
+        - name: 输出 Harbor 演练结果
+          ansible.builtin.debug:
+            msg: "{{ drill_harbor_restore.stdout_lines[-4:] + drill_harbor_verify.stdout_lines }}"
+      always:
+        - name: 清理 Harbor 演练临时目录
+          ansible.builtin.file:
+            path: "{{ drill_dir }}"
+            state: absent

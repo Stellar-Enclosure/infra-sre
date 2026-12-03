@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Preview or retire only the two registered Stage 11 Demo environments."""
+import argparse
+import fcntl
+import getpass
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+
+
+HERE = Path(__file__).resolve().parent
+HOME = Path.home()
+NAMESPACES = {"baseline-test", "baseline-prod"}
+HOSTS = {f"{name}.k8s.internal.egon.top" for name in NAMESPACES}
+APPS = {"baseline-control": "argocd",
+        **{f"baseline-{component}-{env}": f"baseline-{env}"
+           for component in ("java", "spa") for env in ("test", "prod")},
+        **{f"baseline-{env}-base": f"baseline-{env}" for env in ("test", "prod")}}
+PROJECTS = {"baseline", "baseline-control"}
+ROUTES = {"baseline-test": {"baseline", "stage12-deny-baseline-test-https"},
+          "baseline-prod": {"baseline-java", "baseline-spa", "stage12-deny-baseline-prod-https"}}
+GITOPS = "https://gitlab.svc.internal.egon.top/root/baseline-gitops.git"
+GITLAB = """
+owner = User.find_by_username('root')
+abort 'Expected GitLab root owner' unless owner&.admin?
+%w[baseline-java baseline-spa baseline-gitops].each do |name|
+  path = "root/#{name}"
+  project = Project.find_by_full_path(path)
+  abort "Unexpected project #{path}" unless project && project.private? && project.full_path == path
+  if !project.self_archived?
+    abort "Pending pipelines for #{path}" if project.ci_pipelines.where(status: %w[running pending preparing]).exists?
+    if APPLY
+      result = Projects::ArchiveService.new(project, owner).execute
+      abort "Could not archive #{path}" unless result.success? && project.reload.self_archived?
+    end
+  end
+  puts "#{path}: #{project.self_archived? ? 'archived read-only' : 'archive read-only'}"
+end
+"""
+
+
+def command(*args, input=None):
+    return subprocess.check_output(args, input=input, text=True, timeout=400)
+
+
+def kube(*args, input=None):
+    return command("kubectl", *args, input=input)
+
+
+def get(*args):
+    return json.loads(kube("get", *args, "-o", "json"))
+
+
+def check(ok, description):
+    if not ok:
+        raise SystemExit(description)
+
+
+def ssh(host, remote, *, input):
+    return command("ssh", "-i", str(HOME / ".ssh/cnpl_pve9_deploy"), "-o", "BatchMode=yes",
+                   "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=5", f"ops@{host}",
+                   remote, input=input)
+
+
+def stage10():
+    return command("python3", "-B", str(HOME / ".local/state/cnpl/pveprod-11-automated/data-boundary.py"))
+
+
+def patch(resource, namespace, operations, dry):
+    if dry:
+        kube("auth", "can-i", "patch", resource, "-n", namespace, "--quiet")
+        print(f"Preview patch {namespace}/{resource}")
+        return
+    print(kube("patch", resource, "-n", namespace, "--type=json", "--patch-file=/dev/stdin", "-o", "name",
+               input=json.dumps(operations)).strip())
+
+
+def remove(resource, names, namespace, dry):
+    if names:
+        scope = ["-n", namespace] if namespace else []
+        if dry:
+            for name in sorted(names):
+                kube("auth", "can-i", "delete", f"{resource}/{name}", *scope, "--quiet")
+                print(f"Preview delete {namespace + '/' if namespace else ''}{resource}/{name}")
+            return
+        args = ["delete", resource, *sorted(names), "--ignore-not-found", "--timeout=150s"]
+        if namespace:
+            args.extend(scope)
+        print(kube(*args).strip())
+
+
+def inventory():
+    live = get("application.argoproj.io,appproject.argoproj.io", "-A")["items"]
+    apps = {}
+    projects = set()
+    for obj in live:
+        meta, spec = obj["metadata"], obj["spec"]
+        name = meta["name"]
+        if obj["kind"] == "Application":
+            destination = spec["destination"]["namespace"]
+            if name not in APPS:
+                check(spec["project"] not in PROJECTS and destination not in NAMESPACES,
+                      f"Another Application depends on the Demo scope: {name}")
+                continue
+            sources = spec.get("sources", []) + ([spec["source"]] if "source" in spec else [])
+            check(meta["namespace"] == "argocd" and destination == APPS[name] and
+                  spec["project"] == ("baseline-control" if name == "baseline-control" else "baseline") and
+                  any(source["repoURL"] == GITOPS for source in sources) and not meta.get("finalizers"),
+                  f"Unexpected Argo Application ownership: {name}")
+            apps[name] = obj
+        elif name in PROJECTS:
+            check(meta["namespace"] == "argocd" and not meta.get("finalizers") and
+                  {d["namespace"] for d in spec["destinations"]} <= NAMESPACES | {"argocd"},
+                  f"Unexpected Argo Project ownership: {name}")
+            projects.add(name)
+    namespaces = set()
+    for ns in get("ns")["items"]:
+        name = ns["metadata"]["name"]
+        if name in NAMESPACES:
+            check(ns["metadata"]["labels"]["workload.egon.top/environment"] == name.split("-")[1],
+                  f"Unexpected Demo namespace identity: {name}")
+            check(not get("pvc", "-n", name)["items"], f"Demo namespace {name} contains PVCs")
+            namespaces.add(name)
+    routes = {ns: set() for ns in NAMESPACES}
+    for route in get("httproute", "-A")["items"]:
+        meta, spec = route["metadata"], route["spec"]
+        ns, name = meta["namespace"], meta["name"]
+        hosts = set(spec.get("hostnames", []))
+        if ns in NAMESPACES:
+            check(name in ROUTES[ns] and hosts == {f"{ns}.k8s.internal.egon.top"}, f"Unexpected route {ns}/{name}")
+            routes[ns].add(name)
+        else:
+            check(not hosts.intersection(HOSTS), f"Demo domain is used by another route: {ns}/{name}")
+    return apps, projects, namespaces, routes
+
+
+def stage12(dry):
+    mode = "preview" if dry else "apply"
+    print(command(str(HERE / "monitoring/install-rules"), f"retire-{mode}").strip())
+    tls = "/usr/local/libexec/cnpl-stage12-watchdog/tls-targets.json"
+    original = json.loads(command("sudo", "-n", "cat", tls))
+    candidate = [item for item in original if item["host"] not in HOSTS]
+    check(len(candidate) > 0 and len(original) - len(candidate) <= 2, "Unexpected Watchdog inventory")
+    print("Watchdog TLS: " + ", ".join(sorted(HOSTS & {item["host"] for item in original})))
+    if not dry and candidate != original:
+        for inventory in (candidate, original):
+            command("sudo", "-n", "tee", tls + ".retire", input=json.dumps(inventory, indent=2) + "\n")
+            command("sudo", "-n", "chmod", "0644", tls + ".retire")
+            command("sudo", "-n", "mv", "-f", tls + ".retire", tls)
+            command("sudo", "-n", "restorecon", tls)
+            try:
+                command("sudo", "-n", "systemctl", "restart", "cnpl-stage12-watchdog.service")
+                command("sudo", "-n", "systemctl", "is-active", "cnpl-stage12-watchdog.service")
+            except subprocess.SubprocessError:
+                if inventory == original:
+                    raise
+            else:
+                if inventory == candidate:
+                    break
+                raise SystemExit("Watchdog candidate rolled back")
+    for ns in sorted(NAMESPACES):
+        remove("rolebinding", {"stage12-self-heal-evicted-pods"}, ns, dry)
+    cmap = get("cm", "stage12-self-heal-code", "-n", "observability")
+    key = 'DEMO_NAMESPACES = {"baseline-test", "baseline-prod"}'
+    script = cmap["data"]["webhook.py"]
+    check(script.count(key) == 1 or "DEMO_NAMESPACES = set()" in script, "Unexpected self-heal code")
+    if key in script:
+        patch("cm/stage12-self-heal-code", "observability", [
+            {"op": "test", "path": "/data/webhook.py", "value": script},
+            {"op": "replace", "path": "/data/webhook.py", "value": script.replace(key, "DEMO_NAMESPACES = set()")},
+        ], dry)
+        if not dry:
+            kube("-n", "observability", "rollout", "restart", "deploy/stage12-self-heal")
+            print(kube("-n", "observability", "rollout", "status", "deploy/stage12-self-heal", "--timeout=120s").strip())
+
+
+def gateway(dry):
+    resource = "gateway/internal"
+    namespace = "cnpl-0801"
+    current = get(resource, "-n", namespace)
+    check(current["spec"]["gatewayClassName"] == "cnpl-internal", "Unexpected Gateway class")
+    listeners = current["spec"]["listeners"]
+    targets = [entry for entry in listeners if entry.get("hostname") in HOSTS]
+    for listener in targets:
+        check(listener["name"] == f"{listener['hostname'].split('.')[0]}-https" and
+              listener["port"] == 443 and listener["protocol"] == "HTTPS" and
+              [ref["name"] for ref in listener["tls"]["certificateRefs"]] == ["stage11-baseline-tls"],
+              "Unexpected Demo listener ownership")
+    if targets:
+        patch(resource, namespace, [
+            {"op": "test", "path": "/spec/listeners", "value": listeners},
+            {"op": "replace", "path": "/spec/listeners", "value": [i for i in listeners if i not in targets]},
+        ], dry)
+    other = [i for i in listeners if i not in targets]
+    check(all(ref["name"] != "stage11-baseline-tls" for i in other for ref in i.get("tls", {}).get("certificateRefs", [])),
+          "Another Gateway listener uses the Demo certificate")
+    remove("secret", {"stage11-baseline-tls"}, namespace, dry)
+
+
+def retire(dry):
+    start = stage10()
+    apps, projects, namespaces, routes = inventory()
+    if dry:
+        check(set(apps) == APPS.keys() and projects == PROJECTS and namespaces == NAMESPACES and routes == ROUTES,
+              "Demo inventory differs from the registered retirement scope")
+    schedules = get("schedules.velero.io", "-n", "velero")["items"]
+    for schedule in schedules:
+        scope = set(schedule["spec"]["template"].get("includedNamespaces", []))
+        if scope & NAMESPACES:
+            name = schedule["metadata"]["name"]
+            check(dry, f"Move {name} and its verification rules to the successor workload before retirement")
+            print(f"Preview dependency {name}: move backup scope and verification to the successor workload")
+    print(ssh("172.22.92.13", "sudo -n gitlab-rails runner -", input="APPLY = false\n" + GITLAB).strip())
+    dns = (HERE / "maintenance/retire-baseline-dns.py").read_text()
+    print(ssh("172.22.92.11", "sudo -n python3 - preview", input=dns).strip())
+    stage12(dry)
+    remove("application.argoproj.io", {"baseline-control"} & apps.keys(), "argocd", dry)
+    remove("application.argoproj.io", apps.keys() - {"baseline-control"}, "argocd", dry)
+    remove("appproject.argoproj.io", projects, "argocd", dry)
+    for ns in sorted(namespaces):
+        remove("httproute", routes[ns], ns, dry)
+    gateway(dry)
+    remove("namespace", namespaces, None, dry)
+    if not dry:
+        print(ssh("172.22.92.11", "sudo -n python3 - apply", input=dns).strip())
+        print(ssh("172.22.92.13", "sudo -n gitlab-rails runner -", input="APPLY = true\n" + GITLAB).strip())
+    check(stage10() == start, "Stage 10 snapshot changed during retirement")
+    print("Stage 10 control and data identities match the initial snapshot.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--dry-run", action="store_true")
+    mode.add_argument("--apply", action="store_true")
+    args = parser.parse_args()
+    check(socket.gethostname().split(".")[0] == "admin" and getpass.getuser() == "ops", "Run as ops on admin")
+    os.environ["KUBECONFIG"] = str(HOME / ".kube/pveprod-07-04.conf")
+    check(get("ns", "kube-system")["metadata"]["uid"] == "d0273516-a649-4372-8292-01e7b69f9b79",
+          "Unexpected cluster")
+    if args.dry_run:
+        retire(True)
+    else:
+        os.umask(0o077)
+        state = HOME / ".local/state/cnpl/pveprod-13-maintenance"
+        state.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (state / "retire-baseline.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            retire(False)
+
+
+if __name__ == "__main__":
+    main()

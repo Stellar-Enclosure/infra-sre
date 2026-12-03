@@ -1,0 +1,69 @@
+---
+- name: 收口 ProdPVE92 十节点面板 NodePort 的主机入口
+  hosts: k8s_nodes
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  pre_tasks:
+    - name: 核对完整的 ProdPVE92 节点和地址
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 10
+          - ansible_play_hosts_all | sort == expected_nodes.keys() | list | sort
+          - ansible_host == '172.22.92.' ~ expected_nodes[inventory_hostname]
+        quiet: true
+      vars:
+        expected_nodes:
+          cp01: '101'
+          cp02: '102'
+          cp03: '103'
+          infra01: '104'
+          infra02: '105'
+          storage01: '106'
+          storage02: '107'
+          storage03: '108'
+          worker01: '109'
+          worker02: '110'
+  roles:
+    - host_firewall
+  post_tasks:
+    - name: 管理 infra 节点的面板 Pod 转发策略
+      when:
+        - "'infra_nodes' in group_names"
+        - k8s_access_panel_forwarding is defined
+      block:
+        - name: 安装 PVE 到面板后端的 firewalld policy
+          when: k8s_access_panel_forwarding | bool
+          ansible.builtin.copy:
+            src: "{{ playbook_dir }}/../files/firewalld/cnpl-0704-panels.xml"
+            dest: /etc/firewalld/policies/cnpl-0704-panels.xml
+            owner: root
+            group: root
+            mode: "0644"
+          register: panel_forward_policy
+
+        - name: 撤回本批面板转发策略
+          when: not k8s_access_panel_forwarding | bool
+          ansible.builtin.file:
+            path: /etc/firewalld/policies/cnpl-0704-panels.xml
+            state: absent
+          register: removed_panel_forward_policy
+
+        - name: 检查面板转发策略是否生效
+          ansible.builtin.command: firewall-cmd --get-active-policies
+          register: active_forward_policies
+          changed_when: false
+          check_mode: false
+
+        - name: 校验并加载面板转发策略
+          when: >-
+            panel_forward_policy.changed or removed_panel_forward_policy.changed or
+            (k8s_access_panel_forwarding | bool) != ('cnpl-0704-panels' in active_forward_policies.stdout.split())
+          block:
+            - name: 校验 firewalld 永久配置
+              ansible.builtin.command: firewall-cmd --check-config
+              changed_when: false
+
+            - name: 加载 firewalld 转发策略
+              ansible.builtin.command: firewall-cmd --reload
+              changed_when: true

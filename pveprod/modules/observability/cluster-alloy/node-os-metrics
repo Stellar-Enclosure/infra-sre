@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 022
+
+output=/var/lib/cnpl-stage12-alloy/metrics/host.prom
+temporary=$(mktemp "${output}.XXXXXXXX")
+trap 'rm -f -- "$temporary"' EXIT
+read -r blocks bytes available free files available_files filesystem < <(stat -f -c '%b %S %a %f %c %d %T' /)
+read -r device mount_options < <(findmnt --task 1 --mountpoint / -nr -o SOURCE,VFS-OPTIONS)
+[[ $device =~ ^[[:alnum:]_./-]+$ && $filesystem =~ ^[[:alnum:]_-]+$ ]]
+case ",$mount_options," in
+    *,ro,*) readonly=1 ;;
+    *,rw,*) readonly=0 ;;
+    *) printf 'Host root mount state unavailable\n' >&2; exit 1 ;;
+esac
+labels="device=\"$device\",fstype=\"$filesystem\",mountpoint=\"/\""
+{
+  printf '# TYPE node_filesystem_size_bytes gauge\nnode_filesystem_size_bytes{%s} %s\n' "$labels" "$((blocks * bytes))"
+  printf '# TYPE node_filesystem_avail_bytes gauge\nnode_filesystem_avail_bytes{%s} %s\n' "$labels" "$((available * bytes))"
+  printf '# TYPE node_filesystem_free_bytes gauge\nnode_filesystem_free_bytes{%s} %s\n' "$labels" "$((free * bytes))"
+  printf '# TYPE node_filesystem_files gauge\nnode_filesystem_files{%s} %s\n' "$labels" "$files"
+  printf '# TYPE node_filesystem_files_free gauge\nnode_filesystem_files_free{%s} %s\n' "$labels" "$available_files"
+  printf '# TYPE node_filesystem_readonly gauge\nnode_filesystem_readonly{%s} %s\n' "$labels" "$readonly"
+  printf '# TYPE node_network_receive_bytes_total counter\n# TYPE node_network_transmit_bytes_total counter\n'
+  awk 'NR>2 {
+    sub(/:/,"", $1)
+    if ($1 !~ /^(lxc|cilium_|veth)/ && $1 ~ /^[A-Za-z0-9_.-]+$/) {
+      print "node_network_receive_bytes_total{device=\"" $1 "\"} " $2
+      print "node_network_transmit_bytes_total{device=\"" $1 "\"} " $10
+    }
+  }' /proc/net/dev
+} >"$temporary"
+chmod 0644 "$temporary"
+restorecon "$temporary"
+mv -f -- "$temporary" "$output"

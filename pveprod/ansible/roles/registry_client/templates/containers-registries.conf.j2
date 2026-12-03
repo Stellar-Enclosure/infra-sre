@@ -1,0 +1,17 @@
+# Managed by cnpl pveprod Ansible role: registry_client
+unqualified-search-registries = ["docker.io"]
+short-name-mode = "enforcing"
+
+[[registry]]
+prefix = "{{ registry_client_harbor_fqdn }}"
+location = "{{ registry_client_harbor_fqdn }}"
+insecure = false
+blocked = false
+{% for source, project in registry_client_upstream_projects.items() %}
+
+[[registry]]
+prefix = "{{ source }}"
+location = "{{ registry_client_harbor_fqdn }}/{{ project }}"
+insecure = false
+blocked = false
+{% endfor %}

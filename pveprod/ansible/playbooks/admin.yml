@@ -1,0 +1,23 @@
+---
+# admin.yml: 在 admin 主机本地执行公共基线、控制端工具、引导客户端配置与防火墙合并。
+- name: 初始化 admin 控制端与公共基线
+  hosts: admin
+  gather_facts: true
+  become: true
+  roles:
+    - role: dns_client
+      tags: [dns_client]
+    - role: trust_client
+      tags: [trust_client]
+    - role: repo_client
+      tags: [repo_client]
+    - role: registry_client
+      tags: [registry_client]
+    - role: base
+      tags: [base]
+    - role: admin_tools
+      tags: [admin_tools]
+    - role: ntp_client
+      tags: [ntp_client]
+    - role: host_firewall
+      tags: [host_firewall]

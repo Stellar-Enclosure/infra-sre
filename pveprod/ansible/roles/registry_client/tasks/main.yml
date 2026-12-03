@@ -1,0 +1,150 @@
+---
+- name: 客户端 OCI 仓库信任与 Harbor 统一入口配置（registry_client）
+  when: registry_client_enabled | bool
+  block:
+    - name: 检查控制端内部公开根 CA 是否存在
+      ansible.builtin.stat:
+        path: "{{ registry_client_root_ca }}"
+      delegate_to: localhost
+      become: false
+      register: registry_client_ca_local
+      run_once: true
+
+    - name: 断言内部根 CA 与镜像源映射有效
+      ansible.builtin.assert:
+        that:
+          - registry_client_ca_local.stat.exists
+          - registry_client_harbor_fqdn not in registry_client_upstream_projects
+          - "'_default' not in registry_client_upstream_projects"
+          - registry_client_upstream_projects | length > 0
+        quiet: true
+
+    - name: 按需安装 skopeo 诊断客户端
+      ansible.builtin.dnf:
+        name: skopeo
+        state: present
+      when: registry_client_install_skopeo | bool
+
+    - name: 准备容器运行时 Harbor CA 信任目录
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - "/etc/containers/certs.d/{{ registry_client_harbor_fqdn }}"
+        - "/etc/docker/certs.d/{{ registry_client_harbor_fqdn }}"
+        - "/etc/containerd/certs.d/{{ registry_client_harbor_fqdn }}"
+
+    - name: 分发 Harbor 内部公开根 CA 证书（containers、docker 与 containerd 运行时）
+      ansible.builtin.copy:
+        src: "{{ registry_client_root_ca }}"
+        dest: "{{ item }}/ca.crt"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - "/etc/containers/certs.d/{{ registry_client_harbor_fqdn }}"
+        - "/etc/docker/certs.d/{{ registry_client_harbor_fqdn }}"
+        - "/etc/containerd/certs.d/{{ registry_client_harbor_fqdn }}"
+
+    - name: 准备各上游镜像源与默认拒绝的 containerd 配置目录
+      ansible.builtin.file:
+        path: "/etc/containerd/certs.d/{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop: "{{ registry_client_upstream_projects.keys() | list + ['_default'] }}"
+
+    - name: 配置各上游镜像源只经 Harbor Proxy Cache 拉取
+      ansible.builtin.template:
+        src: containerd-proxy-hosts.toml.j2
+        dest: "/etc/containerd/certs.d/{{ item.key }}/hosts.toml"
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+        validate: "/usr/bin/python3 -c 'import sys,tomllib; tomllib.load(open(sys.argv[1], \"rb\"))' %s"
+      loop: "{{ registry_client_upstream_projects | dict2items }}"
+      loop_control:
+        label: "{{ item.key }} -> {{ item.value }}"
+
+    - name: 拒绝 containerd 对未登记镜像源的上游回退
+      ansible.builtin.template:
+        src: containerd-default-hosts.toml.j2
+        dest: /etc/containerd/certs.d/_default/hosts.toml
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+        validate: "/usr/bin/python3 -c 'import sys,tomllib; tomllib.load(open(sys.argv[1], \"rb\"))' %s"
+
+    - name: 准备 Podman 与 Skopeo 镜像源配置目录
+      ansible.builtin.file:
+        path: /etc/containers/registries.conf.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: 配置 Podman 与 Skopeo 将已登记镜像源重写为 Harbor
+      ansible.builtin.template:
+        src: containers-registries.conf.j2
+        dest: /etc/containers/registries.conf.d/99-cnpl-harbor.conf
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+        validate: "/usr/bin/python3 -c 'import sys,tomllib; tomllib.load(open(sys.argv[1], \"rb\"))' %s"
+
+    - name: 检查现有 containers-image 签名与来源策略
+      ansible.builtin.stat:
+        path: /etc/containers/policy.json
+      register: registry_client_policy_stat
+
+    - name: 读取现有 containers-image 签名与来源策略
+      ansible.builtin.slurp:
+        src: /etc/containers/policy.json
+      register: registry_client_policy_current
+      when: registry_client_policy_stat.stat.exists
+      no_log: true
+
+    - name: 生成保留现有签名要求的 Harbor 来源白名单
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -c
+          - "{{ lookup('ansible.builtin.file', role_path ~ '/files/merge_policy.py') }}"
+        stdin: >-
+          {{ {
+            'policy': ((registry_client_policy_current.content | b64decode | from_json)
+                       if registry_client_policy_stat.stat.exists
+                       else {'default': [{'type': 'insecureAcceptAnything'}]}),
+            'allowed': [registry_client_harbor_fqdn] + (registry_client_upstream_projects.keys() | list)
+          } | to_json }}
+      register: registry_client_policy_merged
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: 拒绝 Podman 与 Skopeo 拉取未登记的 docker transport 来源
+      ansible.builtin.copy:
+        content: "{{ registry_client_policy_merged.stdout }}\n"
+        dest: /etc/containers/policy.json
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+        validate: "/usr/bin/python3 -c 'import json,sys; json.load(open(sys.argv[1]))' %s"
+      no_log: true
+      diff: false
+
+    - name: 配置 containerd v2/v4 Harbor 仓库 hosts.toml 信任规则
+      ansible.builtin.template:
+        src: containerd-hosts.toml.j2
+        dest: "/etc/containerd/certs.d/{{ registry_client_harbor_fqdn }}/hosts.toml"
+        owner: root
+        group: root
+        mode: "0644"

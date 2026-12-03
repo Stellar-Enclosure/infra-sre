@@ -1,0 +1,25 @@
+---
+# base.yml: 对选定受管主机执行统一基础初始化，按角色组与显式变量组合客户端能力。
+# 用法示例：ansible-playbook playbooks/base.yml --limit dns
+- name: 执行受管主机基础初始化
+  hosts: all
+  gather_facts: true
+  become: true
+  serial: "{{ base_serial | default(1) }}"
+  roles:
+    - role: dns_client
+      tags: [dns_client]
+    - role: trust_client
+      tags: [trust_client]
+    - role: repo_client
+      tags: [repo_client]
+    - role: registry_client
+      tags: [registry_client]
+    - role: base
+      tags: [base]
+    - role: ntp_client
+      tags: [ntp_client]
+    - role: ntp_server
+      tags: [ntp_server]
+    - role: host_firewall
+      tags: [host_firewall]

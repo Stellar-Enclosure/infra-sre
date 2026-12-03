@@ -1,0 +1,210 @@
+logging {
+  level = "warn"
+}
+
+prometheus.exporter.unix "host" {
+  include_exporter_metrics = true
+{% if inventory_hostname == 'prodpve92' %}
+  textfile {
+    directory = "/var/lib/cnpl-stage12-pve-textfile"
+  }
+{% elif inventory_hostname == 'admin' %}
+  textfile {
+    directory = "/var/lib/cnpl-stage12-admin-textfile"
+  }
+{% elif inventory_hostname == 'dns' %}
+  textfile {
+    directory = "/var/lib/cnpl-stage12-dns-textfile"
+  }
+{% endif %}
+}
+
+discovery.relabel "os" {
+  targets = prometheus.exporter.unix.host.targets
+  rule {
+    target_label = "instance"
+    replacement = {{ inventory_hostname | to_json }}
+  }
+  rule {
+    target_label = "job"
+    replacement  = "stage12-host-os"
+  }
+}
+
+prometheus.scrape "os" {
+  job_name        = "stage12-host-os"
+  targets         = discovery.relabel.os.output
+  forward_to      = [prometheus.remote_write.ingest.receiver]
+  scrape_interval = "30s"
+  scrape_timeout  = "10s"
+}
+
+{% if inventory_hostname == 'prodpve92' %}
+prometheus.scrape "pve" {
+  job_name        = "stage12-pve"
+  targets         = [{"__address__" = "127.0.0.1:9221", "instance" = "prodpve92"}]
+  metrics_path    = "/pve"
+  params          = {"target" = ["localhost"], "cluster" = ["1"], "node" = ["1"]}
+  forward_to      = [prometheus.remote_write.ingest.receiver]
+  scrape_interval = "45s"
+  scrape_timeout  = "15s"
+}
+{% elif inventory_hostname == 'gitlab' %}
+prometheus.scrape "gitlab" {
+  job_name = "stage12-host-gitlab"
+  targets = [
+    {"__address__" = "127.0.0.1:8080", "__metrics_path__" = "/-/metrics", "instance" = "gitlab", "component" = "puma"},
+    {"__address__" = "127.0.0.1:8082", "instance" = "gitlab", "component" = "sidekiq"},
+    {"__address__" = "127.0.0.1:9229", "instance" = "gitlab", "component" = "workhorse"},
+    {"__address__" = "127.0.0.1:9236", "instance" = "gitlab", "component" = "gitaly"},
+    {"__address__" = "127.0.0.1:9187", "instance" = "gitlab", "component" = "postgresql"},
+    {"__address__" = "127.0.0.1:9121", "instance" = "gitlab", "component" = "redis"},
+    {"__address__" = "127.0.0.1:9168", "instance" = "gitlab", "component" = "gitlab-exporter"},
+  ]
+  forward_to      = [prometheus.relabel.gitlab_families.receiver]
+  scrape_interval = "45s"
+  scrape_timeout  = "10s"
+  sample_limit    = 32000
+}
+
+prometheus.relabel "gitlab_families" {
+  forward_to = [prometheus.remote_write.ingest.receiver]
+  max_cache_size = 30000
+  rule {
+    source_labels = ["__name__"]
+    regex = "up|scrape_.*|puma_.*|ruby_.*|process_(cpu_seconds_total|resident_memory_bytes|open_fds)|sidekiq_(jobs_completion_seconds_(count|sum)|jobs_(failed|retry)_total|queue_.*|running_jobs|concurrency)|gitlab_sidekiq_.*|gitlab_workhorse_.*|gitaly_.*|grpc_server_handled_total|pg_up|pg_database_size_bytes|pg_stat_database_.*|pg_stat_activity_count|pg_settings_max_connections|pg_locks_count|redis_.*|ci_stale_builds|ci_unarchived_traces"
+    action = "keep"
+  }
+}
+{% elif inventory_hostname == 'harbor' %}
+prometheus.scrape "harbor" {
+  job_name = "stage12-host-harbor"
+  targets = [
+    {"__address__" = "127.0.0.1:9091", "instance" = "harbor", "harbor_endpoint" = "exporter"},
+    {"__address__" = "127.0.0.1:9091", "__param_comp" = "core", "instance" = "harbor", "harbor_endpoint" = "core"},
+    {"__address__" = "127.0.0.1:9091", "__param_comp" = "registry", "instance" = "harbor", "harbor_endpoint" = "registry"},
+    {"__address__" = "127.0.0.1:9091", "__param_comp" = "jobservice", "instance" = "harbor", "harbor_endpoint" = "jobservice"},
+  ]
+  forward_to      = [prometheus.remote_write.ingest.receiver]
+  scrape_interval = "45s"
+  scrape_timeout  = "10s"
+}
+{% elif inventory_hostname == 'admin' %}
+prometheus.scrape "watchdog" {
+  job_name        = "stage12-watchdog"
+  targets         = [{"__address__" = "127.0.0.1:9445", "instance" = "admin"}]
+  forward_to      = [prometheus.remote_write.ingest.receiver]
+  scrape_interval = "30s"
+  scrape_timeout  = "5s"
+}
+{% elif inventory_hostname == 'nexus' and alloy_host_nexus_monitor is defined %}
+prometheus.scrape "nexus" {
+  job_name        = "stage12-host-nexus"
+  targets         = [{"__address__" = "127.0.0.1:8081", "instance" = "nexus"}]
+  metrics_path    = "/service/rest/metrics/prometheus"
+  forward_to      = [prometheus.remote_write.ingest.receiver]
+  scrape_interval = "45s"
+  scrape_timeout  = "10s"
+  basic_auth {
+    username      = {{ alloy_host_nexus_monitor.username | to_json }}
+    password_file = sys.env("CREDENTIALS_DIRECTORY") + "/nexus-password"
+  }
+}
+{% endif %}
+
+prometheus.remote_write "ingest" {
+  external_labels = {"environment" = "pveprod", "origin" = "host"}
+  endpoint {
+    url              = {{ (alloy_host_ingest_url + '/prometheus/api/v1/write') | to_json }}
+    follow_redirects = false
+    remote_timeout   = "10s"
+    basic_auth {
+      username      = {{ alloy_host_ingest_credential.username | to_json }}
+      password_file = sys.env("CREDENTIALS_DIRECTORY") + "/ingest-password"
+    }
+    tls_config {
+      ca_file     = "/etc/alloy/cnpl-stage12-ca.crt"
+      min_version = "TLS12"
+    }
+    queue_config {
+      capacity             = 2000
+      max_shards           = 2
+      max_samples_per_send = 500
+    }
+  }
+  wal {
+    truncate_frequency = "15m"
+    min_keepalive_time = "5m"
+    max_keepalive_time = "1h"
+  }
+}
+
+loki.relabel "journal" {
+  forward_to = []
+  rule {
+    source_labels = ["__journal__systemd_unit", "__journal_syslog_identifier"]
+    regex = {{ ('(' + (alloy_host_journal_map[inventory_hostname] | map('regex_escape') | join('|')) + ');.*|.*;cnpl-stage12-alloy-proof') | to_json }}
+    action = "keep"
+  }
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    target_label  = "service"
+  }
+  rule {
+    source_labels = ["__journal_syslog_identifier"]
+    regex         = "cnpl-stage12-alloy-proof"
+    target_label  = "service"
+    replacement   = "cnpl-stage12-alloy-proof"
+  }
+}
+
+loki.source.journal "host" {
+  max_age       = "20m"
+  labels        = {"host" = {{ inventory_hostname | to_json }}, "origin" = "host", "source" = "journal"}
+  relabel_rules = loki.relabel.journal.rules
+  forward_to    = [loki.process.safe.receiver]
+}
+
+{% if inventory_hostname in alloy_host_file_map %}
+loki.source.file "services" {
+  targets = [
+{% for service, path in alloy_host_file_map[inventory_hostname].items() %}
+    {"__path__" = {{ path | to_json }}, "service" = {{ service | to_json }}, "host" = {{ inventory_hostname | to_json }}, "origin" = "host", "source" = "service-file"},
+{% endfor %}
+  ]
+  tail_from_end = true
+  forward_to    = [loki.process.safe.receiver]
+}
+{% endif %}
+
+loki.process "safe" {
+  forward_to = [loki.write.ingest.receiver]
+  stage.drop {
+    expression = "(?i)authorization|credential|password|api[_-]?key|signature|access[_-]?key|secret[_-]?key|token|passwd|cookie|private[_ -]?key|cnpl-secrets|-----BEGIN"
+    drop_counter_reason = "stage12_sensitive"
+  }
+}
+
+loki.write "ingest" {
+  endpoint {
+    url                 = {{ (alloy_host_ingest_url + '/loki/api/v1/push') | to_json }}
+    follow_redirects    = false
+    batch_size          = "256KiB"
+    max_backoff_retries = 0
+    min_backoff_period  = "1s"
+    max_backoff_period  = "20s"
+    remote_timeout      = "10s"
+    basic_auth {
+      username      = {{ alloy_host_ingest_credential.username | to_json }}
+      password_file = sys.env("CREDENTIALS_DIRECTORY") + "/ingest-password"
+    }
+    tls_config {
+      ca_file     = "/etc/alloy/cnpl-stage12-ca.crt"
+      min_version = "TLS12"
+    }
+  }
+  wal {
+    enabled         = true
+    max_segment_age = "1h"
+  }
+}

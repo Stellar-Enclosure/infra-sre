@@ -1,0 +1,18 @@
+---
+# Worker 节点资源预留（8 vCPU / 16 GiB RAM）
+k8s_node_role_name: worker
+
+k8s_node_system_reserved:
+  cpu: "200m"
+  memory: "512Mi"
+  ephemeral-storage: "2Gi"
+
+k8s_node_kube_reserved:
+  cpu: "300m"
+  memory: "512Mi"
+  ephemeral-storage: "2Gi"
+
+k8s_node_eviction_hard:
+  memory.available: "300Mi"
+  nodefs.available: "10%"
+  nodefs.inodesFree: "5%"

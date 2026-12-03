@@ -1,0 +1,295 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+export KUBECONFIG="$HOME/.kube/pveprod-07-04.conf"
+export PATH="$HOME/.local/bin:$PATH"
+namespace=observability
+ca="$HOME/.cnpl-pki/root/ca.crt"
+private="$HOME/.cnpl-secrets/stage12-foundation"
+registry=harbor.k8s.internal.egon.top
+robots="$HOME/.cnpl-secrets/stage12-harbor-robots.json"
+field_manager=cnpl-stage12-foundation
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+kube() { kubectl --request-timeout=30s "$@"; }
+apply() { kube apply --server-side --field-manager "$field_manager" "$@"; }
+owned_directory() {
+    [[ ! -L "$1" ]] || die "Unexpected symlink at $1"
+    mkdir -p -m 700 "$1"
+    [[ $(stat -c '%u:%a' "$1") == "$(id -u):700" ]] || die "Expected an owner-only directory at $1"
+}
+check_target() {
+    [[ $(hostname -s) == admin && $(id -un) == ops ]] || die 'Run as ops on admin.'
+    [[ $(kube get ns kube-system -o jsonpath='{.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]] ||
+        die 'Unexpected kube-system UID.'
+    [[ $(kube -n kube-system get cm cilium-config -o jsonpath='{.data.enable-node-selector-labels}') == true ]] ||
+        die 'Cilium node selectors are required.'
+}
+check_namespace() {
+    kube get namespace "$namespace" -o json | jq -e '
+      .metadata.labels["app.kubernetes.io/part-of"] == "pveprod-stage12" and
+      .metadata.labels["pod-security.kubernetes.io/enforce"] == "restricted" and
+      .metadata.labels["pod-security.kubernetes.io/enforce-version"] == "v1.35"
+    ' >/dev/null || die 'Observability namespace ownership or Pod Security labels are unexpected.'
+}
+
+install_boundary() {
+    local existing
+    existing=$(kube get ns "$namespace" --ignore-not-found -o name)
+    [[ -z "$existing" ]] || check_namespace
+    apply --dry-run=server -o name -f "$here/namespace.yaml"
+    apply -f "$here/namespace.yaml"
+    apply --dry-run=server -o name -f "$here/boundary.yaml"
+    apply -f "$here/boundary.yaml"
+    for policy in stage12-infrastructure stage12-metrics-server; do
+        kube -n "$namespace" wait "cnp/$policy" --for='jsonpath={.status.conditions[?(@.type=="Valid")].status}=True' --timeout=30s
+    done
+}
+
+publish() {
+    local object="$scratch/object.json"
+    cat > "$object"
+    apply --dry-run=server -o name -f "$object"
+    apply -f "$object"
+    rm -f -- "$object"
+}
+
+leaf_valid() {
+    local leaf=$1 hostname=$2
+    [[ -f "$leaf.crt" && ! -L "$leaf.crt" && -f "$leaf.key" && ! -L "$leaf.key" ]] &&
+        [[ $(stat -c '%u:%a' "$leaf.key") == "$(id -u):600" ]] &&
+        openssl x509 -in "$leaf.crt" -checkend 1209600 -noout >/dev/null &&
+        openssl verify -CAfile "$ca" -purpose sslserver -verify_hostname "$hostname" "$leaf.crt" >/dev/null &&
+        cmp -s <(openssl x509 -in "$leaf.crt" -pubkey -noout) <(openssl pkey -in "$leaf.key" -pubout)
+}
+
+install_certificate() {
+    local secret=$1 hostname=$2 names=$3 leaf="$private/$1"
+    if ! leaf_valid "$leaf" "$hostname"; then
+        printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=%s\n' \
+          "$names" > "$scratch/leaf.cnf"
+        openssl req -new -newkey rsa:2048 -nodes -keyout "$scratch/leaf.key" -out "$scratch/leaf.csr" \
+          -subj "/CN=$hostname" >/dev/null 2>&1
+        openssl x509 -req -in "$scratch/leaf.csr" -CA "$ca" -CAkey "${ca%.crt}.key" \
+          -set_serial "0x$(openssl rand -hex 16)" -days 180 -extfile "$scratch/leaf.cnf" -out "$scratch/leaf.crt"
+        leaf_valid "$scratch/leaf" "$hostname" || die "Certificate verification failed for $hostname"
+        mv -f -- "$scratch/leaf.key" "$leaf.key"
+        mv -f -- "$scratch/leaf.crt" "$leaf.crt"
+    fi
+    if openssl verify -CAfile "$ca" -purpose sslserver -verify_hostname 'wrong-name.invalid' "$leaf.crt" >/dev/null 2>&1; then
+        die "Certificate unexpectedly verified for an unrelated hostname."
+    fi
+    kube -n "$namespace" create secret generic "$secret" --type=kubernetes.io/tls \
+      --from-file="tls.crt=$leaf.crt" --from-file="tls.key=$leaf.key" --from-file="ca.crt=$ca" \
+      --dry-run=client -o json | publish
+    kube -n "$namespace" get secret "$secret" -o jsonpath='{.data.tls\.crt}' | base64 -d |
+      openssl x509 -noout -subject -dates -fingerprint -sha256
+}
+
+install_certificates() {
+    check_namespace
+    local component host
+    for component in grafana prometheus alertmanager ingest; do
+        host="$component.k8s.internal.egon.top"
+        install_certificate "stage12-$component-tls" "$host" "DNS:$host"
+    done
+    kube -n "$namespace" create configmap stage12-internal-ca --from-file="ca.crt=$ca" --dry-run=client -o json | publish
+}
+
+fingerprint() {
+    openssl x509 -in "$1" -noout -sha256 -fingerprint
+}
+
+build_kubelet_ca_bundle() {
+    local node ip live port index remote_leaf remote_ca status
+    local -a nodes=(cp01 cp02 cp03 infra01 infra02 storage01 storage02 storage03 worker01 worker02)
+    : > "$scratch/kubelet-ca.crt"
+    [[ $(kube get nodes -o json | jq '.items | length') == "${#nodes[@]}" ]] || die 'Node count differs from the registered inventory.'
+    for index in "${!nodes[@]}"; do
+        node=${nodes[index]}
+        ip=172.22.92.$((101 + index))
+        read -r live port < <(kube get node "$node" -o json | jq -er --arg node "$node" '
+          select(any(.status.addresses[]; .type == "Hostname" and .address == $node)) |
+          [(.status.addresses[] | select(.type == "InternalIP") | .address),.status.daemonEndpoints.kubeletEndpoint.Port] | @tsv
+        ')
+        [[ $live == "$ip" && $port == 10250 ]] || die "Unexpected kubelet address or port for $node"
+        getent ahostsv4 "$node.k8s.internal.egon.top" | awk -v ip="$ip" 'NR == 1 { good = ($1 == ip) } END { exit !good }' ||
+            die "DNS differs from inventory for $node"
+        ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5 \
+          -i "$HOME/.ssh/cnpl_pve9_deploy" "ops@$ip" \
+          'cat /var/lib/kubelet/pki/kubelet.crt' > "$scratch/ssh-chain.crt"
+        [[ $(grep -c '^-----BEGIN CERTIFICATE-----$' "$scratch/ssh-chain.crt") == 2 ]] ||
+            die "Expected two public certificates in the kubelet chain for $node"
+        remote_leaf="$scratch/$node.crt"
+        remote_ca="$scratch/$node-ca.crt"
+        awk '/^-----BEGIN CERTIFICATE-----$/{n++} n==1{print}' "$scratch/ssh-chain.crt" > "$remote_leaf"
+        awk '/^-----BEGIN CERTIFICATE-----$/{n++} n==2{print}' "$scratch/ssh-chain.crt" > "$remote_ca"
+        openssl x509 -in "$remote_ca" -noout -ext basicConstraints | grep -q 'CA:TRUE' ||
+            die "Kubelet CA constraint missing for $node"
+        openssl verify -CAfile "$remote_ca" -purpose sslserver -verify_hostname "$node" "$remote_leaf" >/dev/null
+        openssl x509 -in "$remote_leaf" -checkend 1209600 -noout >/dev/null
+        timeout 10 openssl s_client -connect "$ip:$port" -servername "$node" -verify_hostname "$node" \
+          -verify_return_error -CAfile "$remote_ca" -showcerts </dev/null >"$scratch/live-chain.crt" 2>"$scratch/s-client.log" ||
+            die "Strict kubelet TLS probe failed for $node"
+        [[ $(fingerprint "$remote_leaf") == "$(fingerprint "$scratch/live-chain.crt")" ]] ||
+            die "Live kubelet leaf does not match SSH reference for $node"
+        status=$(curl --silent --show-error --max-time 6 --noproxy '*' --cacert "$remote_ca" \
+          --resolve "$node:$port:$ip" --output /dev/null --write-out '%{http_code}' "https://$node:$port/metrics/resource")
+        [[ $status == 401 || $status == 403 ]] || die "Unexpected unauthenticated kubelet response for $node: $status"
+        printf 'kubelet %s %s leaf %s CA %s\n' "$node" "$ip" "$(fingerprint "$remote_leaf")" "$(fingerprint "$remote_ca")"
+        cat "$remote_ca" >>"$scratch/kubelet-ca.crt"
+    done
+    kube -n "$namespace" create configmap stage12-kubelet-ca --from-file="ca.crt=$scratch/kubelet-ca.crt" \
+      --dry-run=client -o json | publish
+}
+
+ensure_kubelet_firewall() {
+    local node ip cidr rule
+    for node in infra01 infra02; do
+        case "$node" in
+            infra01) ip=172.22.92.104; cidr=10.244.3.0/24 ;;
+            infra02) ip=172.22.92.105; cidr=10.244.4.0/24 ;;
+        esac
+        kube get node "$node" -o json | jq -e --arg ip "$ip" --arg cidr "$cidr" '
+          .spec.podCIDR == $cidr and any(.status.addresses[]; .type == "InternalIP" and .address == $ip)
+        ' >/dev/null || die "Kubernetes inventory mismatch for $node."
+        kube get ciliumnode "$node" -o json | jq -e --arg cidr "$cidr" '.spec.ipam.podCIDRs == [$cidr]' >/dev/null ||
+          die "Cilium PodCIDR mismatch for $node."
+        printf -v rule 'rule family="ipv4" source address="%s" destination address="%s/32" port port="10250" protocol="tcp" accept' "$cidr" "$ip"
+        ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5 \
+          -i "$HOME/.ssh/cnpl_pve9_deploy" "ops@$ip" "bash -s -- '$rule'" <<'REMOTE'
+set -euo pipefail
+rule=$1
+test "$(sudo -n firewall-cmd --state)" = running
+test "$(sudo -n firewall-cmd --get-zone-of-interface=ens18)" = public
+for scope in permanent runtime; do
+    override=()
+    [[ "$scope" != permanent ]] || override=(--permanent)
+    if ! sudo -n firewall-cmd "${override[@]}" --zone=public --query-rich-rule="$rule" >/dev/null; then
+        sudo -n firewall-cmd "${override[@]}" --zone=public --add-rich-rule="$rule"
+    fi
+    sudo -n firewall-cmd "${override[@]}" --zone=public --query-rich-rule="$rule"
+done
+REMOTE
+        printf 'Local kubelet firewall: %s %s -> %s:10250/TCP\n' "$node" "$cidr" "$ip"
+    done
+}
+
+install_metrics() {
+    local lock=$1 chart image repo tag archive ca_checksum api cert_name
+    check_namespace
+    chart=$(jq -er .chart "$lock")
+    image=$(jq -er .image "$lock")
+    [[ "$chart" =~ ^oci://harbor\.k8s\.internal\.egon\.top/stage12-observability/charts/metrics-server@sha256:[0-9a-f]{64}$ ]] ||
+      die 'Unexpected Metrics Server chart lock.'
+    [[ "$image" =~ ^harbor\.k8s\.internal\.egon\.top/stage12-observability/metrics-server:v[0-9.]+@sha256:[0-9a-f]{64}$ ]] ||
+      die 'Unexpected Metrics Server image lock.'
+    repo=${image%%:*}
+    tag=${image#*:}
+    [[ -f "$robots" && ! -L "$robots" && $(stat -c '%u:%a' "$robots") == "$(id -u):600" ]] ||
+      die 'Invalid Harbor robot file permission.'
+    for api in v1.metrics.k8s.io v1beta1.metrics.k8s.io; do
+        local status
+        status=$(kube get apiservice "$api" --ignore-not-found -o json)
+        [[ -z "$status" ]] || jq -e --arg ns "$namespace" '
+          .spec.service.namespace == $ns and .spec.service.name == "metrics-server" and
+          .metadata.annotations["meta.helm.sh/release-namespace"] == $ns and
+          .metadata.annotations["meta.helm.sh/release-name"] == "metrics-server"
+        ' >/dev/null <<<"$status" || die "Existing $api belongs to another owner."
+    done
+    export HELM_REGISTRY_CONFIG="$scratch/registry.json"
+    jq -er '.read.secret' "$robots" | helm registry login "$registry" \
+      --username "$(jq -er '.read.name' "$robots")" --password-stdin --ca-file "$ca"
+    mkdir "$scratch/chart"
+    helm pull "$chart" --destination "$scratch/chart" --ca-file "$ca"
+    local -a archives=("$scratch"/chart/*.tgz)
+    [[ ${#archives[@]} == 1 && -f "${archives[0]}" ]] || die 'Expected one verified Metrics Server archive.'
+    archive=${archives[0]}
+    [[ $(sha256sum "$archive" | cut -d' ' -f1) == "$(jq -er .chartArchiveSha256 "$lock")" ]] || die 'Chart archive checksum mismatch.'
+
+    cert_name=metrics-server.observability.svc
+    install_certificate stage12-metrics-server-tls "$cert_name" "DNS:$cert_name,DNS:$cert_name.cluster.local"
+    build_kubelet_ca_bundle
+    ca_checksum=$(sha256sum "$scratch/kubelet-ca.crt" | cut -d' ' -f1)
+    jq -ce --arg host "$registry" '
+      .read | {auths:{($host):{username:.name,password:.secret,auth:((.name+":"+.secret)|@base64)}}}
+    ' "$robots" > "$scratch/docker.json"
+    kube -n "$namespace" create secret generic stage12-harbor-pull --type=kubernetes.io/dockerconfigjson \
+      --from-file=".dockerconfigjson=$scratch/docker.json" --dry-run=client -o json | publish
+    local -a values=(-f "$here/metrics-server.yaml"
+      --set-string "image.repository=$repo" --set-string "image.tag=$tag"
+      --set-file "apiService.caBundle=$ca"
+      --set-string "podAnnotations.observability\\.egon\\.top/kubelet-ca-sha256=$ca_checksum")
+    helm lint "$archive" --kube-version v1.35.10 "${values[@]}"
+    helm template metrics-server "$archive" --namespace "$namespace" --kube-version v1.35.10 "${values[@]}" > "$scratch/metrics.yaml"
+    grep -Fq "image: $image" "$scratch/metrics.yaml" || die 'Rendered Deployment does not use the verified image.'
+    if grep -Eq -- '(^ *insecureSkipTLSVerify: true|--kubelet-insecure-tls|--deprecated-kubelet-completely-insecure)' "$scratch/metrics.yaml"; then
+        die 'Rendered Metrics Server disabled TLS validation.'
+    fi
+    kube apply --server-side --dry-run=server --field-manager helm -o name -f "$scratch/metrics.yaml"
+    ensure_kubelet_firewall
+    helm upgrade --install metrics-server "$archive" --namespace "$namespace" \
+      --rollback-on-failure --timeout 4m "${values[@]}"
+    verify_metrics
+}
+
+verify_metrics() {
+    local intended_ca_sha256 bundle_sha256 api apis attempt node_count=0
+    intended_ca_sha256=$(sha256sum "$ca" | cut -d' ' -f1)
+    kube -n "$namespace" rollout status deployment/metrics-server --timeout=120s
+    apis=$(kube get apiservice -o json | jq -r --arg ns "$namespace" '
+      .items[] | select(.spec.service.namespace == $ns and .spec.service.name == "metrics-server") | .metadata.name
+    ')
+    [[ -n "$apis" ]] || die 'No Metrics Server APIService found.'
+    while read -r api; do
+        kube wait --for=condition=Available "apiservice/$api" --timeout=60s
+        bundle_sha256=$(kube get apiservice "$api" -o json | jq -er '
+          select(.spec.insecureSkipTLSVerify != true) | .spec.caBundle
+        ' | base64 -d | sha256sum | cut -d' ' -f1)
+        [[ $bundle_sha256 == "$intended_ca_sha256" ]] || die "Unexpected aggregator CA bundle for $api"
+    done <<<"$apis"
+    for attempt in {1..15}; do
+        if ! node_count=$(kube get --raw /apis/metrics.k8s.io/v1beta1/nodes 2>/dev/null | jq -er '
+            [.items[] | select(.usage.cpu != null and .usage.memory != null)] | length
+        '); then
+            node_count=0
+        fi
+        [[ $node_count != 10 ]] || break
+        sleep 5
+    done
+    [[ $node_count == 10 ]] || die "Expected 10 kubelet samples, got $node_count"
+    kube top nodes
+    kube top pods -A --no-headers > "$scratch/top-pods.txt"
+    [[ -s "$scratch/top-pods.txt" ]] || die 'No pod samples.'
+    printf 'Pod samples: %s\n' "$(wc -l < "$scratch/top-pods.txt")"
+    kube -n "$namespace" get pod -l observability.egon.top/component=metrics-server -o wide
+    local headlamp=https://dashboard.k8s.internal.egon.top/dashboard/clusters/main/apis/metrics.k8s.io/v1beta1
+    fetch_headlamp_metrics "$headlamp/nodes" "$scratch/headlamp-nodes-before.json"
+    sleep 18
+    fetch_headlamp_metrics "$headlamp/nodes" "$scratch/headlamp-nodes-after.json"
+    jq -en --slurpfile before "$scratch/headlamp-nodes-before.json" --slurpfile after "$scratch/headlamp-nodes-after.json" '
+      ($before[0].items | map({key: .metadata.name, value: .timestamp}) | from_entries) as $old |
+      $after[0].kind == "NodeMetricsList" and ($after[0].items | length) == 10 and
+      all($after[0].items[]; .usage.cpu != null and .usage.memory != null and .timestamp > $old[.metadata.name])
+    ' >/dev/null || die 'Headlamp did not return fresh samples from all ten nodes.'
+    fetch_headlamp_metrics "$headlamp/pods" "$scratch/headlamp-pods.json"
+    jq -er 'select(.kind == "PodMetricsList") | "Headlamp pod samples: \(.items | length)"' "$scratch/headlamp-pods.json"
+    echo 'Headlamp returned two advancing CPU/memory samples for each node.'
+}
+
+fetch_headlamp_metrics() {
+    curl --fail --silent --show-error --max-time 8 --noproxy '*' --cacert "$ca" "$1" > "$2"
+}
+
+check_target
+owned_directory "$private"
+scratch=$(mktemp -d "$private/run.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+case "${1:-}" in
+  bootstrap) install_boundary; install_certificates ;;
+  metrics) install_metrics "${2:?provide the verified Metrics Server lock JSON}" ;;
+  verify-metrics) check_namespace; verify_metrics ;;
+  *) die 'Usage: stage bootstrap | metrics <verified lock JSON> | verify-metrics' ;;
+esac

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+python=${CNPL_PYTHON:-$HOME/.venvs/cnpl-ansible/bin/python}
+test -x "$python" || { echo "缺少 04 管理端 Python 环境: $python" >&2; exit 1; }
+exec "$python" -B "$here/storage.py" "$@"

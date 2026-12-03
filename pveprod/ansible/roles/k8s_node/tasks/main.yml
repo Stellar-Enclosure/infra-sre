@@ -1,0 +1,150 @@
+---
+- name: 核对节点为 Rocky Linux 10 x86_64 且基线网络与 SELinux 正常
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == 'Rocky'
+      - ansible_facts['distribution_major_version'] == '10'
+      - ansible_facts['architecture'] == 'x86_64'
+      - ansible_facts['selinux']['status'] == 'enabled'
+      - ansible_facts['selinux']['mode'] == 'enforcing'
+      - ansible_facts['default_ipv4']['address'] == hostvars[inventory_hostname]['ansible_host']
+      - ansible_facts['default_ipv4']['gateway'] == '172.22.92.1'
+    fail_msg: "节点 {{ inventory_hostname }} 基线核对未通过，禁止继续初始化。"
+    quiet: true
+
+- name: 检查是否残留已有 Kubernetes/etcd/Ceph 集群状态
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /etc/kubernetes/admin.conf
+    - /etc/kubernetes/kubelet.conf
+    - /var/lib/etcd/member
+    - /var/lib/ceph
+  register: k8s_node_clean_stats
+  when: k8s_node_require_clean_cluster | bool
+
+- name: 断言节点无已有集群状态残留
+  ansible.builtin.assert:
+    that:
+      - not (k8s_node_clean_stats.results | map(attribute='stat.exists') | list is any)
+    fail_msg: "节点 {{ inventory_hostname }} 检测到已有集群状态文件，停止以避免覆盖现有集群。"
+    quiet: true
+  when: k8s_node_require_clean_cluster | bool
+
+- name: 核对 storage 节点 OSD 候选盘仍为未初始化原始空盘
+  ansible.builtin.script: "{{ role_path }}/../../scripts/check-raw-osd-disk.py --expected-gib {{ cnpl_osd_disk_expected_gib | default(80) }}"
+  args:
+    executable: python3
+  changed_when: false
+  check_mode: false
+  when: "'storage_nodes' in group_names"
+
+- name: 检查当前活动 Swap 设备
+  ansible.builtin.command: swapon --noheadings --raw
+  register: k8s_node_active_swaps
+  changed_when: false
+  check_mode: false
+
+- name: 禁用当前活动 Swap
+  ansible.builtin.command: swapoff -a
+  when: k8s_node_active_swaps.stdout | trim | length > 0
+
+- name: 确保 /etc/fstab 不包含 Swap 挂载项
+  ansible.builtin.replace:
+    path: /etc/fstab
+    regexp: '^([^#\n]+\s+\S+\s+swap\s+.*)$'
+    replace: '# disabled by cnpl k8s_node: \1'
+
+- name: 确保 /etc/modules-load.d 持久化所需内核模块
+  ansible.builtin.template:
+    src: modules-load-k8s.conf.j2
+    dest: /etc/modules-load.d/90-cnpl-k8s.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: 检查目标内核模块是否已加载
+  ansible.builtin.stat:
+    path: "/sys/module/{{ item }}"
+  loop: "{{ k8s_node_kernel_modules }}"
+  register: k8s_node_mod_stats
+
+- name: 按需加载未载入的内核模块
+  ansible.builtin.command: "modprobe {{ item.item }}"
+  loop: "{{ k8s_node_mod_stats.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: not item.stat.exists
+
+- name: 配置 Kubernetes 与 Cilium 所需内核 sysctl 参数
+  ansible.posix.sysctl:
+    name: "{{ item.key }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.d/90-cnpl-k8s.conf
+    sysctl_set: true
+    state: present
+    reload: true
+  loop: "{{ k8s_node_sysctls | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}={{ item.value }}"
+
+- name: 安装 Kubernetes 前置系统工具包（经 Nexus 私服）
+  ansible.builtin.dnf:
+    name: "{{ k8s_node_prereq_packages }}"
+    state: present
+
+- name: 安装锁定版本的 containerd、crictl、CNI 插件与 Kubernetes 组件（经 Nexus 私服）
+  ansible.builtin.dnf:
+    name: "{{ k8s_node_locked_packages }}"
+    state: present
+
+- name: 创建 containerd 与 CNPL 节点配置目录
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /etc/containerd, mode: "0755"}
+    - {path: /etc/containerd/conf.d, mode: "0755"}
+    - {path: /etc/cnpl, mode: "0755"}
+
+- name: 渲染 containerd v2.4 主配置文件（SystemdCgroup、SELinux、Harbor 信任目录与 sandbox 镜像）
+  ansible.builtin.template:
+    src: containerd-config.toml.j2
+    dest: /etc/containerd/config.toml
+    owner: root
+    group: root
+    mode: "0644"
+  notify: 重启 containerd 服务
+
+- name: 渲染 crictl 客户端配置
+  ansible.builtin.template:
+    src: crictl.yaml.j2
+    dest: /etc/crictl.yaml
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: 记录按节点角色划分的 kubelet 资源预留配置
+  ansible.builtin.template:
+    src: kubelet-node-reservation.yaml.j2
+    dest: /etc/cnpl/kubelet-node-reservation.yaml
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: 立即应用 containerd 配置变更
+  ansible.builtin.meta: flush_handlers
+
+- name: 确保 containerd 服务开机自启并运行
+  ansible.builtin.systemd_service:
+    name: containerd
+    enabled: true
+    state: started
+
+- name: 确保 kubelet 服务开机自启（等待 07-04 kubeadm 引导后再拉起）
+  ansible.builtin.systemd_service:
+    name: kubelet
+    enabled: true

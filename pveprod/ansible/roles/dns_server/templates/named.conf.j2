@@ -1,0 +1,57 @@
+// Managed by cnpl pveprod Ansible role: dns_server
+options {
+    listen-on port 53 { 127.0.0.1; {{ dns_server_listen_ip }}; };
+    listen-on-v6 { none; };
+    directory "/var/named";
+    dump-file "/var/named/data/cache_dump.db";
+    statistics-file "/var/named/data/named_stats.txt";
+    memstatistics-file "/var/named/data/named_mem_stats.txt";
+    secroots-file "/var/named/data/named.secroots";
+    recursing-file "/var/named/data/named.recursing";
+
+    allow-query { localhost; {% for cidr in dns_server_allow_cidrs %}{{ cidr }}; {% endfor %}};
+    recursion yes;
+    allow-recursion { localhost; {% for cidr in dns_server_allow_cidrs %}{{ cidr }}; {% endfor %}};
+
+    forward only;
+    forwarders { {% for fw in dns_server_forwarders %}{{ fw }}; {% endfor %}};
+
+    dnssec-validation no;
+    managed-keys-directory "/var/named/dynamic";
+    geoip-directory "/usr/share/GeoIP";
+    pid-file "/run/named/named.pid";
+    session-keyfile "/run/named/session.key";
+    include "/etc/crypto-policies/back-ends/bind.config";
+};
+
+logging {
+    channel default_debug {
+        file "data/named.run";
+        severity dynamic;
+    };
+};
+
+zone "." IN {
+    type hint;
+    file "named.ca";
+};
+
+include "/etc/named.rfc1912.zones";
+include "/etc/named.root.key";
+include "{{ dns_server_console_zone_include }}";
+
+zone "{{ dns_server_zone }}" IN {
+    type primary;
+    file "{{ dns_server_zone }}.zone";
+    allow-update { none; };
+};
+
+zone "{{ dns_server_reverse_zone }}" IN {
+    type primary;
+    file "{{ dns_server_reverse_zone }}.zone";
+    allow-update { none; };
+};
+
+{% if dns_server_statistics_enabled | default(false) %}
+include "/etc/named.cnpl-stage12-statistics.conf";
+{% endif %}

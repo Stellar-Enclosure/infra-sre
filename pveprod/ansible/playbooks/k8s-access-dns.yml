@@ -1,0 +1,166 @@
+---
+- name: 管理 ProdPVE92 面板的内部精确区域
+  hosts: dns_servers
+  gather_facts: false
+  become: true
+  vars:
+    k8s_access_dns_enabled: true
+    k8s_access_dns_legacy_names:
+      - console.k8s.internal.egon.top
+      - rancher.egon.top
+    k8s_access_dns_panel_aliases:
+      - dashboard.k8s.internal.egon.top
+      - hubble.k8s.internal.egon.top
+    k8s_access_dns_gateway_aliases: "{{ k8s_access_dns_panel_aliases + (k8s_access_dns_data_panels | default([])) + (k8s_access_dns_delivery_panels | default([])) + (k8s_access_dns_observability_panels | default([])) }}"
+    k8s_access_dns_names: "{{ k8s_access_dns_legacy_names + (k8s_access_dns_gateway_aliases if k8s_access_dns_console_gateway else []) }}"
+    k8s_access_dns_gateway_names: "{{ ['console.k8s.internal.egon.top'] + k8s_access_dns_gateway_aliases }}"
+    k8s_access_dns_include: /etc/named.cnpl-07-04-panels.conf
+    k8s_access_dns_zone_path: /var/named/cnpl-07-04-panels.zone
+    k8s_access_dns_console_gateway_zone: /var/named/cnpl-09-console.zone
+  pre_tasks:
+    - name: 核对 DNS 目标与操作
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname == 'dns'
+          - ansible_host == '172.22.92.11'
+          - ansible_play_hosts_all == ['dns']
+          - k8s_access_dns_enabled | type_debug == 'bool'
+          - k8s_access_dns_console_gateway | type_debug == 'bool'
+          - k8s_access_dns_enabled or not k8s_access_dns_console_gateway
+        quiet: true
+
+    - name: 从管理端验证第 09 步 Gateway 路由
+      ansible.builtin.command:
+        argv:
+          - "{{ playbook_dir }}/../../modules/gateway/stage-panels"
+          - verify
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      check_mode: false
+      when:
+        - k8s_access_dns_console_gateway
+        - (k8s_access_dns_observability_panels | default([]) | length) == 0
+
+    - name: 从管理端验证第 12 步 Gateway 来源隔离
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - "{{ playbook_dir }}/../../modules/observability/lgt-edge/gateway.py"
+          - "{{ 'verify-gateway-expanded' if 'ingest.k8s.internal.egon.top' in (k8s_access_dns_observability_panels | default([])) else 'verify-gateway' }}"
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      check_mode: false
+      when:
+        - k8s_access_dns_console_gateway
+        - (k8s_access_dns_observability_panels | default([]) | length) > 0
+  tasks:
+    - name: 确认现有 BIND 已加载面板区域的配置入口
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -Fx
+          - 'include "{{ k8s_access_dns_include }}";'
+          - /etc/named.conf
+      changed_when: false
+      check_mode: false
+
+    - name: 管理临时私有解析
+      when: not ansible_check_mode
+      block:
+        - name: 保存本批 include 的现有内容
+          ansible.builtin.slurp:
+            src: "{{ k8s_access_dns_include }}"
+          register: k8s_access_previous_include
+
+        - name: 写入指向 PVE 的 apex 记录
+          ansible.builtin.copy:
+            src: "{{ playbook_dir }}/../../modules/kubernetes/control-plane/access/dns/panels.zone"
+            dest: "{{ k8s_access_dns_zone_path }}"
+            owner: root
+            group: named
+            mode: "0640"
+            validate: "named-checkzone console.k8s.internal.egon.top %s"
+          when: k8s_access_dns_enabled
+
+        - name: 写入 Console 的 Gateway 区域文件
+          ansible.builtin.copy:
+            src: "{{ playbook_dir }}/../../modules/gateway/console.zone"
+            dest: "{{ k8s_access_dns_console_gateway_zone }}"
+            owner: root
+            group: named
+            mode: "0640"
+            validate: "named-checkzone console.k8s.internal.egon.top %s"
+          register: k8s_access_gateway_zone
+          when: k8s_access_dns_console_gateway
+
+        - name: 写入本次区域声明
+          ansible.builtin.copy:
+            content: |
+              // Managed by k8s-access-dns.yml.
+              {% if k8s_access_dns_enabled %}
+              {% for name in k8s_access_dns_names %}
+              zone "{{ name }}" IN {
+                  type primary;
+                  file "{{ k8s_access_dns_console_gateway_zone if k8s_access_dns_console_gateway and name in k8s_access_dns_gateway_names else k8s_access_dns_zone_path }}";
+                  allow-transfer { none; };
+                  allow-update { none; };
+              };
+              {% endfor %}
+              {% endif %}
+            dest: "{{ k8s_access_dns_include }}"
+            owner: root
+            group: named
+            mode: "0640"
+          register: k8s_access_include_change
+
+        - name: 预检 BIND 配置及全部权威区
+          ansible.builtin.command: named-checkconf -z
+          changed_when: false
+
+        - name: 使本批区域声明生效
+          ansible.builtin.command: rndc reconfig
+          when: k8s_access_include_change is changed
+
+        - name: 重新读取 Console 区域
+          ansible.builtin.command: rndc reload console.k8s.internal.egon.top
+          when:
+            - k8s_access_dns_enabled
+            - k8s_access_dns_console_gateway or k8s_access_dns_console_gateway_zone in (k8s_access_previous_include.content | b64decode)
+            - k8s_access_include_change is changed or k8s_access_gateway_zone is changed
+
+        - name: 核对所有面板名称的实际地址
+          vars:
+            k8s_access_dns_query: "{{ query('ansible.builtin.nested', k8s_access_dns_names, ['+notcp', '+tcp']) }}"
+            k8s_access_expected_ip: "{{ '172.22.92.201' if k8s_access_dns_console_gateway and item.0 in k8s_access_dns_gateway_names else '172.22.92.1' }}"
+          ansible.builtin.command:
+            argv: [dig, '+short', '+norecurse', '+time=2', '+tries=1', "{{ item.1 }}", '@172.22.92.11', "{{ item.0 }}", A]
+          register: k8s_access_dns_answer
+          changed_when: false
+          failed_when: k8s_access_dns_answer.stdout | trim != k8s_access_expected_ip
+          loop: "{{ k8s_access_dns_query }}"
+          when: k8s_access_dns_enabled
+      rescue:
+        - name: 恢复本批前的区域声明
+          ansible.builtin.copy:
+            content: "{{ k8s_access_previous_include.content | b64decode }}"
+            dest: "{{ k8s_access_dns_include }}"
+            owner: root
+            group: named
+            mode: "0640"
+          when: k8s_access_previous_include.content is defined
+
+        - name: 重新应用原区域声明
+          ansible.builtin.command: rndc reconfig
+          when: k8s_access_previous_include.content is defined
+
+        - name: 按恢复后的声明重新读取 Console 区域
+          ansible.builtin.command: rndc reload console.k8s.internal.egon.top
+          when:
+            - k8s_access_previous_include.content is defined
+            - "'zone \"console.k8s.internal.egon.top\"' in (k8s_access_previous_include.content | b64decode)"
+
+        - name: 报告区域未交付
+          ansible.builtin.fail:
+            msg: 内部面板区域配置或验证失败，已尝试恢复本批前的 include。

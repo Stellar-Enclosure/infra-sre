@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+chart=${1:?provide the verified Cilium 1.20.5 chart}
+state=${2:?provide a private run state directory}
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+kube=(kubectl --kubeconfig /home/ops/.kube/pveprod-07-04.conf)
+release=(helm --kubeconfig /home/ops/.kube/pveprod-07-04.conf -n kube-system)
+
+test "$(hostname -s)" = admin
+test "$(id -un)" = ops
+test "$("${kube[@]}" get ns kube-system -o jsonpath='{.metadata.uid}')" = d0273516-a649-4372-8292-01e7b69f9b79
+test "$("${kube[@]}" get --raw=/readyz)" = ok
+test "$(sudo -n ceph health)" = HEALTH_OK
+"${kube[@]}" wait --for=condition=Ready nodes --all --timeout=15s
+printf '%s  %s\n' 0c7592eb75179ecf46dd3ec22145916f0164c4401214ea15afb5b230b1d11a21 "$chart" | sha256sum -c -
+mkdir -p -m 700 "$state"
+
+verify() {
+  test "$("${kube[@]}" get --raw=/readyz)" = ok &&
+    test "$("${kube[@]}" -n kube-system get cm cilium-config -o 'jsonpath={.data.enable-node-selector-labels}')" = true &&
+    test "$("${kube[@]}" -n kube-system get ds cilium -o 'jsonpath={.status.numberReady}{"/"}{.status.desiredNumberScheduled}')" = 10/10 &&
+    "${kube[@]}" -n kube-system rollout status deployment/cilium-operator --timeout=60s &&
+    "${kube[@]}" -n kube-system rollout status deployment/coredns --timeout=30s &&
+    "${kube[@]}" -n kube-system rollout status deployment/hubble-relay --timeout=30s || return 1
+  for endpoint in dashboard.k8s.internal.egon.top hubble.k8s.internal.egon.top; do
+    curl --fail --silent --show-error --max-time 10 --output /dev/null "https://$endpoint/" || return 1
+  done
+}
+
+if [[ $("${kube[@]}" -n kube-system get cm cilium-config -o 'jsonpath={.data.enable-node-selector-labels}') == true ]]; then
+  verify
+  exit
+fi
+
+"${release[@]}" history cilium -o json > "$state/helm-history-before.json"
+previous=$(jq -er 'last | select(.status == "deployed" and .chart == "cilium-1.20.5") | .revision' \
+  "$state/helm-history-before.json")
+"${release[@]}" get values cilium -o json > "$state/cilium-before.json"
+helm lint "$chart" --kube-version v1.35.10 -f "$state/cilium-before.json" -f "$here/cilium-rgw-values.yaml"
+"${release[@]}" upgrade cilium "$chart" --no-hooks --rollback-on-failure --timeout=8m \
+  -f "$state/cilium-before.json" -f "$here/cilium-rgw-values.yaml"
+"${kube[@]}" -n kube-system rollout restart deployment/cilium-operator
+if ! "${kube[@]}" -n kube-system rollout status daemonset/cilium --timeout=300s || ! verify; then
+  "${release[@]}" rollback cilium "$previous" --no-hooks --wait --timeout=8m
+  exit 1
+fi
+"${release[@]}" history cilium -o json | jq -er 'last | {revision, chart, status}'

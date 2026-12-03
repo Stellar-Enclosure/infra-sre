@@ -1,0 +1,15 @@
+{{- if not (regexMatch "^/[a-z0-9-]+(/[a-z0-9-]+)*$" .Values.apiBase) }}
+{{- fail "apiBase must be a same-origin absolute path without trailing slash" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "baseline-spa.config-name" . }}
+  labels:
+    app.kubernetes.io/name: baseline-spa
+  annotations:
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
+immutable: true
+data:
+  config.js: |
+    {{- include "baseline-spa.config-content" . | nindent 4 }}

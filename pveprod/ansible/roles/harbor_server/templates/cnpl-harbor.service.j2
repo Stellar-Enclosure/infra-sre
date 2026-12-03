@@ -1,0 +1,15 @@
+[Unit]
+Description=CNPL Harbor OCI Registry
+Requires=docker.service
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory={{ harbor_server_install_dir }}
+ExecStart=/usr/bin/docker compose -f docker-compose.yml -f compose.cnpl.yml up -d
+ExecStop=/usr/bin/docker compose -f docker-compose.yml -f compose.cnpl.yml stop
+TimeoutStartSec=600
+
+[Install]
+WantedBy=multi-user.target

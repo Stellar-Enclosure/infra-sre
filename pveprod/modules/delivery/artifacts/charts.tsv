@@ -1,0 +1,4 @@
+# name	version	upstream chart index	archive SHA-256	Harbor OCI manifest digest
+argo-cd	10.19.1	https://argoproj.github.io/argo-helm	9494fdde732fbb916e9f9c9f0262286fe118836ef0d636fc4c7bc61dc1405bc3	sha256:0ed28859468a255dfd127f40b8d12c660e984f83fa815bb7156c5d5b1f88b7f9
+gitlab-runner	0.94.4	https://charts.gitlab.io	a96111d8f08f0e61e4cae669d7120ffd77126bcc110290695cb195a13a77cf83	sha256:a1b3f35d352a018c7a7b3514aaabb987efd394ed039e3d99b4a7cd5672e9854b
+argo-rollouts	2.43.12	https://argoproj.github.io/argo-helm	168cc101a210affb29bfe6c1e84db5675d77432592974caa346ad999a3429c5e	sha256:99262bee615d53c99e2daaccd88f160ddeb50bab724f38d09018ad57a07ed013

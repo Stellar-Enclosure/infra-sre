@@ -1,0 +1,13 @@
+---
+# dns.yml: 部署与验收内网权威 DNS（BIND9）及内网 NTP 服务端，并通过 host_firewall 合并放行端口。
+- name: 部署内网 DNS 与 NTP 基础服务
+  hosts: dns_servers
+  gather_facts: true
+  become: true
+  roles:
+    - role: dns_server
+      tags: [dns_server]
+    - role: ntp_server
+      tags: [ntp_server]
+    - role: host_firewall
+      tags: [host_firewall]

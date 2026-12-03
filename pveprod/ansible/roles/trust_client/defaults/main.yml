@@ -1,0 +1,3 @@
+---
+trust_client_ca_src: "{{ playbook_dir }}/../files/pki/cnpl-lab-root-ca.crt"
+trust_client_ca_dest: /etc/pki/ca-trust/source/anchors/cnpl-lab-root-ca.crt

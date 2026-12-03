@@ -1,0 +1,7 @@
+#!/bin/bash
+set -euo pipefail
+[[ $(hostname -s) == ProdPVE92 && $EUID == 0 ]]
+[[ -z ${SSH_ORIGINAL_COMMAND:-} ]]
+exec tar --create --gzip --file=- --directory=/etc/pve \
+  --exclude='./.clusterlog' --exclude='./.debug' --exclude='./.members' --exclude='./.rrd' \
+  --exclude='./.version' --exclude='./.vmlist' .

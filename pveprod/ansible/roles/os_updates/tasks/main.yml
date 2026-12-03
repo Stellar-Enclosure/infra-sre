@@ -1,0 +1,34 @@
+---
+- name: 检查可用软件更新
+  ansible.builtin.command: dnf -q check-update
+  register: os_updates_check
+  changed_when: false
+  failed_when: os_updates_check.rc not in [0, 100]
+  check_mode: false
+
+- name: 输出待更新摘要
+  ansible.builtin.debug:
+    msg: "{{ '有可用更新（需显式设 os_updates_apply=true 执行）' if os_updates_check.rc == 100 else '当前无待更新包' }}"
+
+- name: 执行受控软件更新
+  ansible.builtin.dnf:
+    name: "{{ os_updates_packages }}"
+    state: latest
+    security: "{{ os_updates_security_only | bool }}"
+    update_cache: true
+  when:
+    - os_updates_apply | bool
+    - os_updates_check.rc == 100
+
+- name: 检查是否需要重启以应用内核或核心库更新
+  ansible.builtin.command: dnf needs-restarting -r
+  register: os_updates_reboot_check
+  changed_when: false
+  failed_when: os_updates_reboot_check.rc not in [0, 1]
+  check_mode: false
+  when: os_updates_apply | bool
+
+- name: 报告重启需求
+  ansible.builtin.debug:
+    msg: "{{ '需要按维护窗口安排受控重启' if (os_updates_reboot_check.rc | default(0)) == 1 else '无需重启' }}"
+  when: os_updates_apply | bool

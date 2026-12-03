@@ -1,0 +1,116 @@
+---
+- name: 在完成同一批次前检后才准备配置
+  ansible.builtin.assert:
+    that: k8s_cluster_node_state.stdout | default('') in ['fresh', 'joined']
+    quiet: true
+
+- name: 创建 07-04 root 专属工作目录
+  ansible.builtin.file:
+    path: "{{ k8s_cluster_host_state }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: 在 kubeadm 执行前为新节点准备所需 Harbor 镜像
+  when: k8s_cluster_node_state.stdout == 'fresh'
+  block:
+    - name: 通过 CRI 拉取将要使用的 Harbor 标签
+      ansible.builtin.command:
+        argv: [crictl, pull, "{{ item.key }}"]
+      loop: "{{ pveprod_0704_kubeadm_images | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      when: "'control_plane' in group_names or item.key is search('/(coredns|pause):')"
+      changed_when: false
+
+    - name: 断言标签下载的内容对应选定 Harbor 摘要
+      ansible.builtin.shell: |
+        set -euo pipefail
+        crictl inspecti -o json "$CNPL_0704_IMAGE_TAG" |
+          jq -e --arg digest "$CNPL_0704_IMAGE_DIGEST" '.status.repoDigests | index($digest) != null'
+      args:
+        executable: /bin/bash
+      environment:
+        CNPL_0704_IMAGE_TAG: "{{ item.key }}"
+        CNPL_0704_IMAGE_DIGEST: "{{ item.value }}"
+      loop: "{{ pveprod_0704_kubeadm_images | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      when: "'control_plane' in group_names or item.key is search('/(coredns|pause):')"
+      changed_when: false
+
+    - name: 控制平面预拉 kube-vip 镜像摘要
+      ansible.builtin.command:
+        argv: [crictl, pull, "{{ pveprod_0704_kube_vip_image }}"]
+      when: "'control_plane' in group_names"
+      changed_when: false
+
+    - name: 读取 07-02 写入的节点预留配置
+      ansible.builtin.slurp:
+        src: /etc/cnpl/kubelet-node-reservation.yaml
+      register: k8s_cluster_reservations_raw
+
+    - name: 核对实际节点预留与 inventory
+      ansible.builtin.assert:
+        that:
+          - k8s_cluster_reservations.role == k8s_node_role_name
+          - k8s_cluster_reservations.cgroupDriver == 'systemd'
+          - (k8s_cluster_reservations.maxPods | int) == 110
+          - k8s_cluster_reservations.systemReserved == k8s_node_system_reserved
+          - k8s_cluster_reservations.kubeReserved == k8s_node_kube_reserved
+          - k8s_cluster_reservations.evictionHard == k8s_node_eviction_hard
+        quiet: true
+
+    - name: 创建本机原生 kubeadm 补丁目录
+      ansible.builtin.file:
+        path: "{{ k8s_cluster_kubelet_patch_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: 按 07-02 基线写入本机 kubelet 资源补丁
+      ansible.builtin.copy:
+        content: "{{ k8s_cluster_reservations | dict2items | rejectattr('key', 'equalto', 'role') | items2dict | to_nice_yaml }}"
+        dest: "{{ k8s_cluster_kubelet_patch_dir }}/kubeletconfiguration+merge.yaml"
+        owner: root
+        group: root
+        mode: "0600"
+  vars:
+    k8s_cluster_reservations: "{{ k8s_cluster_reservations_raw.content | b64decode | from_yaml }}"
+
+- name: 准备控制平面说明和 SELinux 标签
+  when: "'control_plane' in group_names"
+  block:
+    - name: 持久化已登记的 Pod 到 API 端口规则
+      ansible.posix.firewalld:
+        zone: "{{ host_firewall_zone }}"
+        rich_rule: "{{ k8s_node_pod_cidr_api_rule }}"
+        permanent: true
+        immediate: true
+        state: enabled
+
+    - name: 写入可复核的 kubeadm 初始化配置
+      ansible.builtin.template:
+        src: init.yaml.j2
+        dest: "{{ k8s_cluster_host_state }}/init.yaml"
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: 校验 kubeadm 初始化配置
+      ansible.builtin.command:
+        argv: [kubeadm, config, validate, --config, "{{ k8s_cluster_host_state }}/init.yaml"]
+      changed_when: false
+
+    - name: 在新控制平面准备本地静态 Pod 和 kubelet 文件标签
+      ansible.builtin.include_tasks: prepare-cp.yml
+      when: k8s_cluster_node_state.stdout == 'fresh'
+
+    - name: 确认初始化配置启用的镜像与物料登记一致
+      ansible.builtin.command:
+        argv: [kubeadm, config, images, list, --config, "{{ k8s_cluster_host_state }}/init.yaml"]
+      register: k8s_cluster_init_images
+      changed_when: false
+      failed_when: k8s_cluster_init_images.stdout_lines | sort != pveprod_0704_kubeadm_images.keys() | sort

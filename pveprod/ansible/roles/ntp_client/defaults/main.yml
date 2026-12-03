@@ -1,0 +1,8 @@
+---
+ntp_client_sources:
+  - type: pool
+    address: 2.rocky.pool.ntp.org
+    options: iburst
+  - type: server
+    address: ntp.aliyun.com
+    options: iburst

@@ -1,0 +1,168 @@
+---
+- name: 断言当前主机已定义备份任务
+  ansible.builtin.assert:
+    that: inventory_hostname in backup_jobs
+    fail_msg: "backup_jobs 中未定义主机 {{ inventory_hostname }}"
+    quiet: true
+
+- name: 断言已传入备份目标 SSH 主机公钥
+  ansible.builtin.assert:
+    that: backup_server_host_key | trim | length > 0
+    fail_msg: "缺少 backup_server_host_key，请先核对 ProdPVE92 的 ssh_host_ed25519_key.pub"
+    quiet: true
+
+- name: 检查控制端 restic 二进制与 sha256 文件存在
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ backup_restic_binary }}"
+    - "{{ backup_restic_binary }}.sha256"
+  delegate_to: localhost
+  become: false
+  register: backup_local_binary_stats
+
+- name: 断言控制端已缓存已校验的 restic 二进制
+  ansible.builtin.assert:
+    that:
+      - backup_local_binary_stats.results | map(attribute='stat.exists') | list is all
+    fail_msg: "缺少 {{ backup_restic_binary }} 或其 .sha256 校验文件"
+    quiet: true
+
+- name: 下发 restic 二进制至 /usr/local/bin/restic
+  ansible.builtin.copy:
+    src: "{{ backup_restic_binary }}"
+    dest: /usr/local/bin/restic
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: 校验目标机 /usr/local/bin/restic 的 SHA-256 与控制端一致
+  ansible.builtin.command: sha256sum /usr/local/bin/restic
+  register: backup_target_sha
+  changed_when: false
+  failed_when: backup_target_sha.stdout.split()[0] != (lookup('ansible.builtin.file', backup_restic_binary ~ '.sha256') | trim)
+
+- name: 准备 /etc/restic、/var/cache/restic 与 /root/.ssh 目录
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - /etc/restic
+    - /var/cache/restic
+    - /root/.ssh
+
+- name: 生成本机专用备份 SSH 密钥 /root/.ssh/id_restic
+  ansible.builtin.command: ssh-keygen -q -t ed25519 -N "" -C "restic@{{ inventory_hostname }}" -f /root/.ssh/id_restic
+  args:
+    creates: /root/.ssh/id_restic
+
+- name: 读取 /root/.ssh/id_restic.pub 公钥
+  ansible.builtin.slurp:
+    src: /root/.ssh/id_restic.pub
+  register: backup_client_ssh_pub
+
+- name: 写入 restic 加密仓库口令（0600，no_log）
+  ansible.builtin.copy:
+    dest: /etc/restic/password
+    content: "{{ lookup('ansible.builtin.file', backup_password_file) | trim }}\n"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: 写入 /etc/restic/env 环境配置文件
+  ansible.builtin.copy:
+    dest: /etc/restic/env
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      RESTIC_REPOSITORY={{ backup_repository }}
+      RESTIC_PASSWORD_FILE=/etc/restic/password
+      RESTIC_CACHE_DIR=/var/cache/restic
+
+- name: 配置 /root/.ssh/config 中的专用备份别名 {{ backup_repo_alias }}
+  ansible.builtin.blockinfile:
+    path: /root/.ssh/config
+    create: true
+    owner: root
+    group: root
+    mode: "0600"
+    marker: "# {mark} cnpl backup（Ansible backup_client 角色管理）"
+    block: |
+      Host {{ backup_repo_alias }}
+          HostName {{ backup_repo_host }}
+          User {{ backup_repo_user }}
+          IdentityFile /root/.ssh/id_restic
+          IdentitiesOnly yes
+          BatchMode yes
+          StrictHostKeyChecking yes
+
+- name: 将备份目标主机公钥写入 /root/.ssh/known_hosts
+  ansible.builtin.known_hosts:
+    path: /root/.ssh/known_hosts
+    name: "{{ item }}"
+    key: "{{ item }} {{ backup_server_host_key | trim }}"
+  loop:
+    - "{{ backup_repo_host }}"
+    - "{{ backup_repo_alias }}"
+
+- name: 渲染备份脚本 /usr/local/sbin/cnpl-backup
+  ansible.builtin.template:
+    src: cnpl-backup.sh.j2
+    dest: /usr/local/sbin/cnpl-backup
+    owner: root
+    group: root
+    mode: "0700"
+  vars:
+    job: "{{ backup_jobs[inventory_hostname] }}"
+
+- name: 安装 cnpl-backup.service 与 cnpl-backup.timer
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item.name }}"
+    owner: root
+    group: root
+    mode: "0644"
+    content: "{{ item.content }}"
+  loop:
+    - name: cnpl-backup.service
+      content: |
+        # 由 Ansible backup_client 角色管理。
+        [Unit]
+        Description=restic 加密备份到 PVE 模拟备份目标
+        Wants=network-online.target
+        After=network-online.target
+
+        [Service]
+        Type=oneshot
+        ExecStart=/usr/local/sbin/cnpl-backup
+        Nice=10
+        IOSchedulingClass=idle
+    - name: cnpl-backup.timer
+      content: |
+        # 由 Ansible backup_client 角色管理。
+        [Unit]
+        Description=每日 restic 基础服务备份
+
+        [Timer]
+        OnCalendar={{ backup_schedule }}
+        RandomizedDelaySec=1800
+        Persistent=true
+
+        [Install]
+        WantedBy=timers.target
+  loop_control:
+    label: "{{ item.name }}"
+  notify: 重新加载 systemd
+
+- name: 立即应用 systemd 重载
+  ansible.builtin.meta: flush_handlers
+
+- name: 启用并启动每日备份定时器 cnpl-backup.timer
+  ansible.builtin.systemd_service:
+    name: cnpl-backup.timer
+    enabled: true
+    state: started

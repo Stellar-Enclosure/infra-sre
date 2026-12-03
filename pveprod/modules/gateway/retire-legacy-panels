@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""Retire or restore the registered phase 07-04 panel resources after migration."""
+
+from __future__ import annotations
+
+import argparse
+from copy import deepcopy
+from datetime import datetime, timezone
+import fcntl
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+
+
+HERE = Path(__file__).resolve().parent
+KUBECONFIG = Path.home() / ".kube/pveprod-07-04.conf"
+CLUSTER_UID = "d0273516-a649-4372-8292-01e7b69f9b79"
+STATE = Path.home() / ".local/state/cnpl/pveprod-09"
+SNAPSHOT = STATE / "legacy-panels.json"
+OWNER = "cnpl-07-04-access"
+SIBLINGS = (
+    ("headlamp", "headlamp", 4466),
+    ("kube-system", "hubble-ui", 8081),
+    ("cattle-system", "rancher", 80),
+)
+RESOURCES = (
+    *(("Service", ns, "cnpl-07-04-" + name) for ns, name, _ in SIBLINGS),
+    ("DaemonSet", "cnpl-panel-ingress", "panel-ingress"),
+    ("NetworkPolicy", "cnpl-panel-ingress", "panel-ingress"),
+    ("NetworkPolicy", "headlamp", "allow-panel-ingress"),
+    ("NetworkPolicy", "kube-system", "allow-panel-ingress"),
+    *(("CiliumNetworkPolicy", ns, "cnpl-07-04-" + name) for ns, name, _ in SIBLINGS),
+)
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def run(*args, data=None):
+    return subprocess.run([str(arg) for arg in args], input=data, text=True,
+                          capture_output=True, check=True).stdout
+
+
+def kube(*args, data=None):
+    return run("kubectl", "--kubeconfig", KUBECONFIG, "--request-timeout=20s", *args, data=data)
+
+
+def get(kind, namespace, name):
+    raw = kube("-n", namespace, "get", kind, name, "--ignore-not-found", "-o", "json")
+    return json.loads(raw) if raw.strip() else None
+
+
+def private_file(path):
+    require(path.is_file() and not path.is_symlink() and path.stat().st_uid == os.getuid()
+            and path.stat().st_mode & 0o077 == 0, f"Expected an operator-owned private file: {path}")
+
+
+def identify():
+    require(os.getuid() != 0 and Path.home() == Path("/home/ops")
+            and socket.gethostname().split(".")[0] == "admin", "Run as ops on admin")
+    private_file(KUBECONFIG)
+    config = json.loads(kube("config", "view", "--minify", "-o", "json"))["clusters"]
+    require(len(config) == 1 and config[0]["cluster"]["server"] == "https://api.k8s.internal.egon.top:6443"
+            and not config[0]["cluster"].get("insecure-skip-tls-verify"), "Unexpected Kubernetes API")
+    require(get("Namespace", "default", "kube-system")["metadata"]["uid"] == CLUSTER_UID,
+            "Unexpected kube-system UID")
+
+
+def pve_rule(port):
+    return {"fromCIDR": ["172.22.92.1/32"],
+            "toPorts": [{"ports": [{"port": str(port), "protocol": "TCP"}]}]}
+
+
+def validate(obj):
+    meta, spec = obj["metadata"], obj["spec"]
+    kind, namespace, name = obj["kind"], meta["namespace"], meta["name"]
+    require((kind, namespace, name) in RESOURCES, f"Unexpected snapshot object: {namespace}/{name}")
+    if kind in ("Service", "CiliumNetworkPolicy"):
+        require(meta.get("labels", {}).get("app.kubernetes.io/managed-by") == OWNER
+                and meta.get("annotations", {}).get("cnpl.egon.top/cluster-uid") == CLUSTER_UID,
+                f"Unexpected owner: {namespace}/{name}")
+    if kind == "Service":
+        require(spec["type"] == "NodePort" and spec["externalTrafficPolicy"] == "Local"
+                and len(spec["ports"]) == 1 and spec["ports"][0]["port"] == 80
+                and 30000 <= spec["ports"][0]["nodePort"] <= 32767,
+                f"Unexpected legacy Service: {namespace}/{name}")
+    elif kind == "CiliumNetworkPolicy":
+        port = next(port for ns, base, port in SIBLINGS if ns == namespace and name.endswith(base))
+        require(spec["ingress"].count(pve_rule(port)) == 1, f"Expected a single PVE ingress rule: {name}")
+        if namespace == "cattle-system":
+            require(len(spec["ingress"]) == 4, "Review Rancher policy before preserving its internal access")
+        else:
+            require(len(spec["ingress"]) == 1, f"Unexpected additional ingress in {name}")
+    elif kind == "DaemonSet":
+        pod = spec["template"]["spec"]
+        require(spec["selector"] == {"matchLabels": {"app": "panel-ingress"}}
+                and pod["nodeSelector"] == {"node-role.kubernetes.io/infra": ""}
+                and len(pod["containers"]) == 1
+                and pod["containers"][0]["ports"] == [{"containerPort": 8443, "hostPort": 443,
+                                                       "name": "https", "protocol": "TCP"}],
+                "Unexpected direct panel DaemonSet")
+    elif kind == "NetworkPolicy":
+        expected_selector = {"matchLabels": {"app": "panel-ingress"}}
+        if namespace == "headlamp":
+            expected_selector = {"matchLabels": {"app.kubernetes.io/name": "headlamp",
+                                                 "app.kubernetes.io/instance": "headlamp"}}
+        elif namespace == "kube-system":
+            expected_selector = {"matchLabels": {"k8s-app": "hubble-ui"}}
+        require(spec["podSelector"] == expected_selector, f"Unexpected legacy policy selector: {namespace}/{name}")
+        if namespace != "cnpl-panel-ingress":
+            require(spec["ingress"][0]["from"] == [{
+                "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "cnpl-panel-ingress"}},
+                "podSelector": {"matchLabels": {"app": "panel-ingress"}},
+            }] and len(spec["ingress"]) == 1, f"Unexpected legacy ingress policy: {namespace}/{name}")
+
+
+def clean(obj):
+    result = deepcopy(obj)
+    result.pop("status", None)
+    for field in ("uid", "resourceVersion", "generation", "creationTimestamp", "managedFields"):
+        result["metadata"].pop(field, None)
+    return result
+
+
+def verify_production():
+    run(HERE / "stage-panels", "verify")
+    dashboard = "dashboard.k8s.internal.egon.top"
+    hubble = "hubble.k8s.internal.egon.top"
+    for host in (dashboard, hubble):
+        require(socket.gethostbyname(host) == "172.22.92.201",
+                f"Production DNS for {host} must already use the Gateway VIP")
+    require(socket.gethostbyname("rancher.egon.top") == "172.22.92.1",
+            "Rancher callback DNS must use the migrated PVE proxy")
+    common = ("curl", "--noproxy", "*", "--connect-timeout", "3", "--max-time", "15", "-fsS")
+    for host, prefix in ((dashboard, "dashboard"), (hubble, "hubble")):
+        redirect = run(*common, "-o", "/dev/null", "-w", "%{http_code} %{redirect_url}", f"https://{host}/")
+        require(redirect == f"308 https://{host}/{prefix}/", f"Unexpected production root redirect: {host}")
+        result = run(*common, "-o", "/dev/null", "-w", "%{http_code} %{remote_ip}",
+                     f"https://{host}/{prefix}/")
+        require(result == "200 172.22.92.201", f"Production page did not use the Gateway VIP: {host}")
+    nodes = json.loads(run(*common, f"https://{dashboard}/dashboard/clusters/main/api/v1/nodes"))
+    require(nodes.get("kind") == "NodeList" and len(nodes["items"]) == 10, "Production Headlamp NodeList differs")
+    require(run(*common, "https://rancher.egon.top/ping").strip() == "pong", "Production Rancher ping failed")
+    cluster = get("clusters.management.cattle.io", "default", "local")
+    conditions = {entry["type"]: entry["status"] for entry in cluster["status"]["conditions"]}
+    require(conditions.get("Connected") == "True" and conditions.get("Ready") == "True",
+            "Rancher local cluster must be Connected and Ready")
+
+
+def acceptance(path):
+    private_file(path)
+    result = json.loads(path.read_text())
+    require(result.get("clusterUID") == CLUSTER_UID, "Acceptance report uses another cluster")
+    for key in ("headlampBrowser", "hubbleBrowser", "rancherPublicGateway", "rancherLogin", "rancherAgent"):
+        require(result.get(key) is True, f"Acceptance report is missing {key}")
+    stamp = datetime.fromisoformat(result["verifiedAt"].replace("Z", "+00:00"))
+    age = (datetime.now(timezone.utc) - stamp).total_seconds()
+    require(0 <= age <= 7200, "Use the acceptance report from this migration session")
+
+
+def retired_rancher(obj):
+    desired = clean(obj)
+    desired["spec"]["ingress"].remove(pve_rule(80))
+    return desired
+
+
+def save(objects):
+    with SNAPSHOT.open("x") as stream:
+        json.dump({"clusterUID": CLUSTER_UID, "objects": objects}, stream, indent=2)
+        stream.write("\n")
+
+
+def refresh_snapshot(objects):
+    with tempfile.NamedTemporaryFile(mode="w", dir=STATE, delete=False) as stream:
+        pending = Path(stream.name)
+        try:
+            json.dump({"clusterUID": CLUSTER_UID, "objects": objects}, stream, indent=2)
+            stream.write("\n")
+            stream.close()
+            os.replace(pending, SNAPSHOT)
+        finally:
+            pending.unlink(missing_ok=True)
+
+
+def load():
+    private_file(SNAPSHOT)
+    snapshot = json.loads(SNAPSHOT.read_text())
+    require(snapshot["clusterUID"] == CLUSTER_UID, "Unexpected rollback cluster")
+    objects = snapshot["objects"]
+    require(len(objects) == len(RESOURCES), "Incomplete rollback snapshot")
+    for obj in objects:
+        validate(obj)
+    return objects
+
+
+def restore(objects):
+    # Restore policy authorization before recreating fixed-port legacy Services.
+    ordered = sorted(objects, key=lambda obj: obj["kind"] == "Service")
+    for obj in ordered:
+        desired = clean(obj)
+        meta = desired["metadata"]
+        current = get(desired["kind"], meta["namespace"], meta["name"])
+        if current:
+            require(current["metadata"]["uid"] == obj["metadata"]["uid"],
+                    f"An unrelated replacement exists: {meta['namespace']}/{meta['name']}")
+            expected = retired_rancher(obj)["spec"] if obj["kind"] == "CiliumNetworkPolicy" and meta["namespace"] == "cattle-system" else obj["spec"]
+            require(current["spec"] in (obj["spec"], expected), f"Object changed since retirement: {meta['name']}")
+            if current["spec"] == obj["spec"]:
+                continue
+            desired["metadata"]["resourceVersion"] = current["metadata"]["resourceVersion"]
+            print(kube("replace", "-f", "-", data=json.dumps(desired)).strip())
+        else:
+            created = json.loads(kube("create", "-f", "-", "-o", "json", data=json.dumps(desired)))
+            obj["metadata"]["uid"] = created["metadata"]["uid"]
+            refresh_snapshot(objects)
+            print(f"{desired['kind']} {meta['namespace']}/{meta['name']} restored")
+    print(kube("--request-timeout=0", "-n", "cnpl-panel-ingress", "rollout", "status", "daemonset/panel-ingress", "--timeout=180s").strip())
+
+
+def retire(report):
+    acceptance(report)
+    verify_production()
+    if SNAPSHOT.exists():
+        objects = load()
+    else:
+        objects = [get(*key) for key in RESOURCES]
+        require(all(objects), "A legacy resource is missing before the rollback snapshot was saved")
+        for obj in objects:
+            validate(obj)
+        save(objects)
+    try:
+        for obj in objects:
+            meta = obj["metadata"]
+            current = get(obj["kind"], meta["namespace"], meta["name"])
+            if current is None:
+                continue
+            require(current["metadata"]["uid"] == meta["uid"], f"Legacy object replaced: {meta['name']}")
+            if obj["kind"] == "CiliumNetworkPolicy" and meta["namespace"] == "cattle-system":
+                desired = retired_rancher(obj)
+                require(current["spec"] in (obj["spec"], desired["spec"]), "Rancher policy has changed")
+                desired["metadata"]["resourceVersion"] = current["metadata"]["resourceVersion"]
+                print(kube("replace", "-f", "-", data=json.dumps(desired)).strip())
+            else:
+                require(current["spec"] == obj["spec"], f"Legacy object changed: {meta['name']}")
+                print(kube("-n", meta["namespace"], "delete", obj["kind"], meta["name"], "--wait=true", "--timeout=90s").strip())
+        verify_production()
+    except BaseException:
+        restore(objects)
+        raise
+    print(f"Legacy panel resources retired. Rollback snapshot: {SNAPSHOT}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    remove = commands.add_parser("retire")
+    remove.add_argument("--acceptance-file", required=True, type=Path)
+    commands.add_parser("restore")
+    args = parser.parse_args()
+    os.umask(0o077)
+    identify()
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    require(not STATE.is_symlink() and STATE.stat().st_uid == os.getuid()
+            and STATE.stat().st_mode & 0o077 == 0, "Unexpected state directory permissions")
+    with (STATE / "legacy-retirement.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.action == "retire":
+            retire(args.acceptance_file)
+        else:
+            restore(load())
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as error:
+        if isinstance(error, subprocess.CalledProcessError):
+            print(error.stderr.strip(), file=sys.stderr)
+        sys.exit(str(error))

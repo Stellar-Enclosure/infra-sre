@@ -1,0 +1,21 @@
+{
+  "timestampUTC": "2026-11-26T15:21:54+00:00",
+  "clusterUID": "d0273516-a649-4372-8292-01e7b69f9b79",
+  "roleCount": {
+    "ClusterRole": 154,
+    "Role": 80
+  },
+  "bindingCount": {
+    "ClusterRoleBinding": 103,
+    "RoleBinding": 75
+  },
+  "clusterAdminBindings": [
+    "cluster-admin",
+    "globaladmin-root",
+    "kubeadm:cluster-admins",
+    "rancher",
+    "rancher-webhook"
+  ],
+  "anonymousExpectedResults": 16,
+  "anonymousResults": 16
+}

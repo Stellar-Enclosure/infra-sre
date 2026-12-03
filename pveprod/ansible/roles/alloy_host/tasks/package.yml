@@ -1,0 +1,63 @@
+---
+- name: Select the distribution package and locked SHA-256
+  ansible.builtin.set_fact:
+    alloy_host_selected_package: "{{ alloy_host_deb if inventory_hostname == 'prodpve92' else alloy_host_rpm }}"
+
+- name: Stage the exact verified package
+  ansible.builtin.copy:
+    src: "{{ alloy_host_package_root }}/{{ alloy_host_selected_package.file }}"
+    dest: "/var/lib/cnpl-stage12-host-alloy/{{ alloy_host_selected_package.file | basename }}"
+    owner: root
+    group: root
+    mode: '0644'
+  register: alloy_host_package_file
+
+- name: Calculate the staged package SHA-256 on the target
+  ansible.builtin.stat:
+    path: "{{ alloy_host_package_file.dest }}"
+    checksum_algorithm: sha256
+  register: alloy_host_package_hash
+
+- name: Require exact package digest
+  ansible.builtin.assert:
+    that: alloy_host_package_hash.stat.checksum == alloy_host_selected_package.sha256
+
+- name: Verify and import the Grafana RPM signing key
+  when: inventory_hostname != 'prodpve92'
+  block:
+    - name: Stage the Grafana public RPM key
+      ansible.builtin.copy:
+        src: "{{ alloy_host_package_root }}/rpm-repo/gpg.key"
+        dest: /var/lib/cnpl-stage12-host-alloy/grafana-rpm.gpg
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Register only the pinned Grafana RPM signing key
+      ansible.builtin.rpm_key:
+        key: /var/lib/cnpl-stage12-host-alloy/grafana-rpm.gpg
+        fingerprint: B53AE77BADB630A683046005963FA27710458545
+        state: present
+
+    - name: Verify the package RSA signature on the target
+      ansible.builtin.command:
+        argv: [rpmkeys, --checksig, --verbose, "{{ alloy_host_package_file.dest }}"]
+      register: alloy_host_rpm_sig
+      changed_when: false
+      failed_when: >-
+        alloy_host_rpm_sig.rc != 0 or
+        not (alloy_host_rpm_sig.stdout is search('(?i)RSA.*(10458545|63fa27710458545).*OK'))
+
+    - name: Install Alloy RPM from the staged signed artifact
+      ansible.builtin.dnf:
+        name: "{{ alloy_host_package_file.dest }}"
+        state: present
+        disable_gpg_check: false
+        install_weak_deps: false
+
+- name: Install Alloy Debian package without running its service before configuration
+  ansible.builtin.apt:
+    deb: "{{ alloy_host_package_file.dest }}"
+    policy_rc_d: 101
+    install_recommends: false
+  when: inventory_hostname == 'prodpve92'

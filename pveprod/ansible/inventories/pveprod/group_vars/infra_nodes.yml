@@ -1,0 +1,22 @@
+---
+# Infra 节点资源预留（8 vCPU / 12 GiB RAM）
+k8s_node_role_name: infra
+
+# PVE 的 Rancher 反代使用管理 Gateway VIP 的 HTTPS 监听。
+host_firewall_role_rich_rules:
+  - 'rule family="ipv4" source address="172.22.92.1/32" destination address="172.22.92.201/32" port port="443" protocol="tcp" accept'
+
+k8s_node_system_reserved:
+  cpu: "200m"
+  memory: "512Mi"
+  ephemeral-storage: "2Gi"
+
+k8s_node_kube_reserved:
+  cpu: "300m"
+  memory: "512Mi"
+  ephemeral-storage: "2Gi"
+
+k8s_node_eviction_hard:
+  memory.available: "300Mi"
+  nodefs.available: "10%"
+  nodefs.inodesFree: "5%"

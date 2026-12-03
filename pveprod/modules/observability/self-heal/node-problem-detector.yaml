@@ -1,0 +1,76 @@
+fullnameOverride: node-problem-detector
+serviceAccount:
+  name: node-problem-detector
+image:
+  repository: harbor.k8s.internal.egon.top/stage12-observability/node-problem-detector
+  digest: sha256:b51baa63a0301722e134e31e6de52f78568c81746bb5d313df25cbdf79fadd7b
+imagePullSecrets:
+  - name: stage12-harbor-pull
+priorityClassName: ""
+labels:
+  observability.egon.top/component: node-problem-detector
+logDir:
+  host: /var/log/journal
+  pod: /var/log/journal
+volume:
+  localtime:
+    type: File
+securityContext:
+  privileged: false
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: {drop: [ALL]}
+  seccompProfile: {type: RuntimeDefault}
+resources:
+  requests: {cpu: 10m, memory: 12Mi}
+  limits: {cpu: 100m, memory: 48Mi}
+tolerations:
+  - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+  - {key: node-role.kubernetes.io/storage, operator: Exists, effect: NoSchedule}
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - {key: kubernetes.io/hostname, operator: In, values: [cp01, cp02, cp03, infra01, infra02, storage01, storage02, storage03, worker01, worker02]}
+settings:
+  log_monitors:
+    - /custom-config/kernel.json
+    - /custom-config/containerd.json
+  custom_monitor_definitions:
+    kernel.json: |
+      {
+        "plugin": "journald",
+        "pluginConfig": {"source": "kernel"},
+        "logPath": "/var/log/journal",
+        "lookback": "5m",
+        "bufferSize": 10,
+        "source": "kernel-monitor",
+        "metricsReporting": true,
+        "conditions": [
+          {"type": "KernelDeadlock", "reason": "KernelHasNoDeadlock", "message": "kernel has no deadlock"},
+          {"type": "ReadonlyFilesystem", "reason": "FilesystemIsNotReadOnly", "message": "filesystem is writable"}
+        ],
+        "rules": [
+          {"type": "permanent", "condition": "KernelDeadlock", "reason": "KernelDeadlock", "pattern": "(watchdog: BUG: soft lockup|NMI watchdog: Watchdog detected hard LOCKUP).*"},
+          {"type": "permanent", "condition": "ReadonlyFilesystem", "reason": "FilesystemIsReadOnly", "pattern": "Remounting filesystem read-only.*"},
+          {"type": "temporary", "reason": "KernelOops", "pattern": "(BUG: unable to handle kernel NULL pointer dereference|kernel BUG at).*"},
+          {"type": "temporary", "reason": "FilesystemError", "pattern": "(EXT4-fs error|XFS .*Corruption|Buffer I/O error).*"},
+          {"type": "temporary", "reason": "OutOfMemory", "pattern": "(Out of memory: Killed process|Memory cgroup out of memory).*"}
+        ]
+      }
+    containerd.json: |
+      {
+        "plugin": "journald",
+        "pluginConfig": {"source": "containerd"},
+        "logPath": "/var/log/journal",
+        "lookback": "5m",
+        "bufferSize": 10,
+        "source": "containerd-monitor",
+        "metricsReporting": true,
+        "conditions": [],
+        "rules": [
+          {"type": "temporary", "reason": "ContainerdCRIError", "pattern": "(failed to (load plugin.*cri|recover sandbox)|CRI service failed).*"},
+          {"type": "temporary", "reason": "Stage12MonitorProbe", "pattern": "(?m)^cnpl-stage12-npd-probe$"}
+        ]
+      }

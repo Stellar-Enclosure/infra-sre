@@ -1,0 +1,33 @@
+[Unit]
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor={{ alloy_host_wal_path }}
+
+[Service]
+ExecStart=
+ExecStart=/usr/bin/alloy run --server.http.listen-addr=127.0.0.1:12345 --storage.path={{ alloy_host_wal_path }} --stability.level=experimental --disable-reporting=true /etc/alloy/cnpl-stage12.alloy
+User=alloy
+Group=alloy
+SupplementaryGroups=systemd-journal
+LoadCredential=ingest-password:/etc/alloy/cnpl-stage12.password
+{% if inventory_hostname == 'prodpve92' %}
+BindReadOnlyPaths=/etc/alloy/cnpl-stage12-hosts:/etc/hosts
+{% endif %}
+{% if inventory_hostname == 'nexus' and alloy_host_nexus_monitor is defined %}
+LoadCredential=nexus-password:/etc/alloy/cnpl-stage12-nexus.password
+{% endif %}
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+ReadWritePaths={{ alloy_host_wal_path }}
+UMask=0027
+MemoryHigh={{ alloy_host_memory_high }}
+MemoryMax={{ alloy_host_memory_max }}

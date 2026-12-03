@@ -1,0 +1,9 @@
+---
+- name: 重载 named 区域
+  ansible.builtin.command: rndc reload
+  changed_when: false
+
+- name: 重启 named
+  ansible.builtin.systemd_service:
+    name: named
+    state: restarted

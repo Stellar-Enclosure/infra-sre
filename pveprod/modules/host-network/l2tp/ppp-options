@@ -1,0 +1,12 @@
+name cnpl-l2tp
+auth
+require-mschap-v2
+refuse-eap
+nodefaultroute
+mtu 1400
+mru 1400
+noccp
+novj
+nodeflate
+lcp-echo-interval 30
+lcp-echo-failure 4

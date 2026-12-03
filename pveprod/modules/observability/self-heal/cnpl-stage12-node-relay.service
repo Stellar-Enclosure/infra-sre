@@ -1,0 +1,30 @@
+[Unit]
+Description=Stage 12 allowlisted node cleanup relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 -B /usr/local/libexec/cnpl-stage12-node-relay.py
+DynamicUser=yes
+LoadCredential=token:/etc/cnpl-stage12/credentials/node-relay/token
+LoadCredential=node-key:/etc/cnpl-stage12/credentials/node-relay/node-key
+LoadCredential=known_hosts:/etc/cnpl-stage12/credentials/node-relay/known_hosts
+LoadCredential=tls.crt:/etc/cnpl-stage12/credentials/node-relay/tls.crt
+LoadCredential=tls.key:/etc/cnpl-stage12/credentials/node-relay/tls.key
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+UMask=0077
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

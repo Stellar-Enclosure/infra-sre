@@ -1,0 +1,170 @@
+---
+# gitlab-upgrade.yml: GitLab CE 显式受控升级剧本（配合 scripts/upgrade-gitlab.sh 使用）。
+# 示例:
+#   ansible-playbook playbooks/gitlab-upgrade.yml -e gitlab_upgrade_target=19.6.1-ce.0.el10
+- name: 受控升级 GitLab CE 并校验后台迁移与健康状态
+  hosts: gitlab
+  gather_facts: true
+  become: true
+  vars_files:
+    - ../roles/gitlab_server/defaults/main.yml
+  vars:
+    gitlab_upgrade_target: ""
+    gitlab_upgrade_backup: true
+    gitlab_upgrade_dry_run: false
+  tasks:
+    - name: 断言已显式指定目标 GitLab 版本
+      ansible.builtin.assert:
+        that:
+          - gitlab_upgrade_target | trim | length > 0
+        fail_msg: "必须提供 -e gitlab_upgrade_target=<ver>-ce.0.el10，或改用 ./scripts/upgrade-gitlab.sh"
+        quiet: true
+
+    - name: 规范化目标包名与版本串
+      ansible.builtin.set_fact:
+        gitlab_upgrade_ver_clean: "{{ gitlab_upgrade_target | regex_replace('^gitlab-ce-', '') }}"
+        gitlab_upgrade_pkg_full: "gitlab-ce-{{ gitlab_upgrade_target | regex_replace('^gitlab-ce-', '') }}"
+
+    - name: 读取当前已安装 gitlab-ce 版本
+      ansible.builtin.command: rpm -q --qf '%{VERSION}-%{RELEASE}\n' gitlab-ce
+      register: gitlab_upgrade_current
+      changed_when: false
+
+    - name: 核对目标包在 DNF 仓库中存在
+      ansible.builtin.command:
+        argv:
+          - dnf
+          - -q
+          - repoquery
+          - --available
+          - "--repoid=cnpl-gitlab-ce"
+          - "{{ gitlab_upgrade_pkg_full }}"
+      register: gitlab_upgrade_repoquery
+      changed_when: false
+
+    - name: 断言目标版本可用且满足预留磁盘空间（>= 6 GiB）
+      vars:
+        root_mount: "{{ ansible_facts.mounts | selectattr('mount', 'equalto', '/') | first }}"
+        root_free_gib: "{{ (root_mount.size_available / (1024 * 1024 * 1024)) | float }}"
+      ansible.builtin.assert:
+        that:
+          - gitlab_upgrade_repoquery.stdout_lines | length > 0
+          - (root_free_gib | float) >= 6.0
+        fail_msg: >-
+          无法升级至 {{ gitlab_upgrade_pkg_full }}:
+          available={{ gitlab_upgrade_repoquery.stdout_lines }},
+          root_free_gib={{ root_free_gib | round(2) }}
+        quiet: true
+
+    - name: 检查当前 gitlab-ctl 服务状态
+      ansible.builtin.command: gitlab-ctl status
+      changed_when: false
+
+    - name: 检查未完成的 Batched Background Migrations 与待执行迁移
+      ansible.builtin.command: >-
+        gitlab-rails runner '
+          unfinished = Gitlab::Database::BackgroundMigration::BatchedMigration.unfinished.count
+          puts "unfinished_bbm=#{unfinished}"
+          exit 2 if unfinished > 0
+        '
+      register: gitlab_upgrade_bbm
+      changed_when: false
+
+    - name: 确认版本升级前置检查结果
+      ansible.builtin.debug:
+        msg:
+          current: "gitlab-ce-{{ gitlab_upgrade_current.stdout | trim }}"
+          target: "{{ gitlab_upgrade_pkg_full }}"
+          already_installed: "{{ (gitlab_upgrade_current.stdout | trim) == gitlab_upgrade_ver_clean }}"
+          migrations: "{{ gitlab_upgrade_bbm.stdout_lines }}"
+          dry_run: "{{ gitlab_upgrade_dry_run | bool }}"
+
+    - name: 当需要升级且非预检模式时执行备份、升级与重配置
+      when:
+        - not (gitlab_upgrade_dry_run | bool)
+        - (gitlab_upgrade_current.stdout | trim) != gitlab_upgrade_ver_clean
+      block:
+        - name: 刷新 GitLab 仓库元数据缓存
+          ansible.builtin.command: dnf -q makecache --refresh --repo=cnpl-gitlab-ce
+          changed_when: false
+
+        - name: 确保 skip-auto-reconfigure 标记存在
+          ansible.builtin.file:
+            path: /etc/gitlab/skip-auto-reconfigure
+            state: file
+            owner: root
+            group: root
+            mode: "0644"
+
+        - name: 升级前备份 /etc/gitlab 配置
+          ansible.builtin.command: gitlab-ctl backup-etc
+          register: gitlab_upgrade_etc_backup
+          changed_when: true
+
+        - name: 升级前备份 GitLab 数据库与仓库状态
+          ansible.builtin.command: gitlab-backup create STRATEGY=copy
+          when: gitlab_upgrade_backup | bool
+          changed_when: true
+
+        - name: 安装目标版本 GitLab CE RPM（升级前需遵循官方停站路径 x.2/x.5/x.8/x.11）
+          ansible.builtin.dnf:
+            name: "{{ gitlab_upgrade_pkg_full }}"
+            state: present
+            update_cache: false
+          async: 1800
+          poll: 15
+
+        - name: 校验 /etc/gitlab/gitlab.rb Ruby 语法
+          ansible.builtin.command: /opt/gitlab/embedded/bin/ruby -c /etc/gitlab/gitlab.rb
+          changed_when: false
+
+        - name: 升级后执行 gitlab-ctl reconfigure
+          ansible.builtin.command: gitlab-ctl reconfigure
+          async: 1200
+          poll: 15
+          changed_when: true
+
+        - name: 升级后平滑重启 GitLab 服务以加载新版二进制
+          ansible.builtin.command: gitlab-ctl restart
+          changed_when: true
+
+    - name: 等待 GitLab 核心组件全部恢复运行
+      when: not (gitlab_upgrade_dry_run | bool)
+      ansible.builtin.command: gitlab-ctl status
+      register: gitlab_upgrade_status_after
+      changed_when: false
+      retries: 18
+      delay: 10
+      until: gitlab_upgrade_status_after.rc == 0
+
+    - name: 核对升级后版本、精简组件与 Puma worker 数量
+      when: not (gitlab_upgrade_dry_run | bool)
+      ansible.builtin.shell: |
+        set -euo pipefail
+        PKG="$(rpm -q --qf '%{VERSION}-%{RELEASE}' gitlab-ce)"
+        echo "installed=gitlab-ce-${PKG}"
+        STATUS="$(gitlab-ctl status)"
+        ! echo "$STATUS" | grep -qE '^(run|down): (prometheus|alertmanager|registry):'
+        PUMA_WORKERS=$(ps -eo args | grep -cE 'puma: cluster worker [0-9]+:' || true)
+        echo "puma_workers=${PUMA_WORKERS}"
+        test "$PUMA_WORKERS" -eq {{ gitlab_server_puma_workers }}
+      register: gitlab_upgrade_verify_proc
+      changed_when: false
+      retries: 6
+      delay: 5
+      until: gitlab_upgrade_verify_proc.rc == 0
+
+    - name: 执行 GitLab 健康自检（gitlab:check）
+      when: not (gitlab_upgrade_dry_run | bool)
+      ansible.builtin.command: gitlab-rake gitlab:check SANITIZE=true
+      changed_when: false
+
+    - name: 从控制端验证内部 HTTPS 登录页返回 200
+      when: not (gitlab_upgrade_dry_run | bool)
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command: >-
+        curl -fsS -o /dev/null -w "%{http_code}" https://{{ gitlab_server_fqdn }}/users/sign_in
+      register: gitlab_upgrade_http
+      changed_when: false
+      failed_when: gitlab_upgrade_http.stdout | trim != '200'

@@ -1,0 +1,3 @@
+tls:
+  controllerMetricsTLSSecret: stage12-metallb-controller-tls
+  speakerMetricsTLSSecret: stage12-metallb-speaker-tls

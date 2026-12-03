@@ -1,0 +1,33 @@
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: cnpl-stage13-daily
+  namespace: velero
+  labels:
+    app.kubernetes.io/part-of: pveprod-stage13
+spec:
+  schedule: 'CRON_TZ=America/Puerto_Rico 0 3 * * *'
+  useOwnerReferencesInBackup: false
+  skipImmediately: true
+  template:
+    storageLocation: stage13
+    ttl: 8760h
+    includedNamespaces: [argocd, observability]
+    includeClusterResources: false
+    includedResources:
+      - configmaps
+      - services
+      - deployments.apps
+      - statefulsets.apps
+      - daemonsets.apps
+      - rollouts.argoproj.io
+      - applications.argoproj.io
+      - appprojects.argoproj.io
+      - horizontalpodautoscalers.autoscaling
+      - poddisruptionbudgets.policy
+      - networkpolicies.networking.k8s.io
+      - httproutes.gateway.networking.k8s.io
+    excludedResources: [secrets, persistentvolumeclaims, persistentvolumes, pods, jobs.batch]
+    snapshotVolumes: false
+    defaultVolumesToFsBackup: false
+    snapshotMoveData: false

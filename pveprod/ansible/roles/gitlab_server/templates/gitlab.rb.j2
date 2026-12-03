@@ -1,0 +1,28 @@
+# Managed by cnpl pveprod Ansible role: gitlab_server
+# 步骤 06 组件裁剪与起步内存配置：关闭内置 Prometheus/Alertmanager/Registry，Puma 起步 2 worker。
+external_url '{{ gitlab_server_external_url }}'
+
+letsencrypt['enable'] = false
+nginx['http2_enabled'] = true
+nginx['redirect_http_to_https'] = true
+nginx['ssl_certificate'] = '/etc/gitlab/ssl/{{ gitlab_server_fqdn }}.crt'
+nginx['ssl_certificate_key'] = '/etc/gitlab/ssl/{{ gitlab_server_fqdn }}.key'
+{% if gitlab_server_trusted_proxies | length > 0 %}
+gitlab_rails['trusted_proxies'] = {{ gitlab_server_trusted_proxies | to_json }}
+nginx['real_ip_trusted_addresses'] = {{ gitlab_server_trusted_proxies | to_json }}
+nginx['real_ip_header'] = 'X-Forwarded-For'
+nginx['real_ip_recursive'] = 'on'
+{% endif %}
+
+gitlab_rails['time_zone'] = 'Asia/Shanghai'
+gitlab_rails['gitlab_shell_ssh_port'] = 22
+gitlab_rails['usage_ping_enabled'] = false
+
+prometheus['enable'] = false
+alertmanager['enable'] = false
+
+registry['enable'] = false
+gitlab_rails['registry_enabled'] = false
+gitlab_pages['enable'] = false
+
+puma['worker_processes'] = {{ gitlab_server_puma_workers }}

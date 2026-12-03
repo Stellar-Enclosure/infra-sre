@@ -1,0 +1,37 @@
+---
+- name: 逐台下载并校验启用的 RPM 源元数据与 Harbor 镜像层
+  hosts: all
+  gather_facts: false
+  become: true
+  serial: "{{ artifact_verify_serial | default(5) }}"
+  tasks:
+    - name: 核对本机源并读取实际制品
+      ansible.builtin.script: >-
+        ../scripts/verify-artifact-sources.py
+        {% if inventory_hostname in ['dns', 'nexus'] %}
+        --rpm-recovery
+        {% else %}
+        {% for repo in ['baseos', 'appstream', 'extras', 'crb', 'epel'] %}
+        --repo cnpl-{{ repo }}
+        {% endfor %}
+        {% if inventory_hostname in (groups['k8s_nodes'] + ['admin', 'harbor']) %}
+        --repo cnpl-docker-ce-stable
+        {% endif %}
+        {% if inventory_hostname in (groups['k8s_nodes'] + ['admin']) %}
+        --repo cnpl-kubernetes-v1.35
+        {% endif %}
+        {% if inventory_hostname in (groups['storage_nodes'] + ['admin']) %}
+        --repo cnpl-ceph-tentacle
+        {% endif %}
+        {% if inventory_hostname == 'gitlab' %}
+        --repo cnpl-gitlab-ce
+        {% endif %}
+        {% endif %}
+      args:
+        executable: /usr/bin/python3
+      register: artifact_sources_probe
+      changed_when: false
+
+    - name: 输出每台 VM 的脱敏验收结果
+      ansible.builtin.debug:
+        msg: "{{ artifact_sources_probe.stdout | from_json }}"

@@ -1,0 +1,19 @@
+---
+registry_client_enabled: true
+registry_client_harbor_fqdn: harbor.k8s.internal.egon.top
+registry_client_root_ca: "{{ playbook_dir }}/../files/pki/cnpl-lab-root-ca.crt"
+registry_client_install_skopeo: false
+
+# 同一镜像源的官方域名和现有国内镜像别名共用一个 Harbor Proxy Cache 项目。
+registry_client_upstream_projects:
+  docker.io: proxy-dockerhub
+  registry-1.docker.io: proxy-dockerhub
+  registry.k8s.io: proxy-k8s
+  k8s.gcr.io: proxy-k8s
+  quay.io: proxy-quay
+  quay.nju.edu.cn: proxy-quay
+  ghcr.io: proxy-ghcr
+  ghcr.nju.edu.cn: proxy-ghcr
+  gcr.io: proxy-gcr
+  mcr.microsoft.com: proxy-mcr
+  public.ecr.aws: proxy-ecr

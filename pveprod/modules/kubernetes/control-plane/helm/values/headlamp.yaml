@@ -1,0 +1,35 @@
+replicaCount: 1
+config:
+  inCluster: true
+  baseURL: /dashboard
+  sessionTTL: 3600
+  unsafeUseServiceAccountToken: true
+  extraArgs:
+    - -proxy-auth=true
+  enableHelm: false
+  oidc:
+    secret:
+      create: false
+clusterRoleBinding:
+  create: false
+serviceAccount:
+  create: true
+# The private entry point restricts the source. The mounted identity is limited to the viewer role.
+automountServiceAccountToken: true
+nodeSelector:
+  node-role.kubernetes.io/infra: ""
+image:
+  registry: harbor.k8s.internal.egon.top
+  repository: bootstrap/pveprod-0704/headlamp
+  tag: v0.46.0@sha256:fcc6a6b011a8c0adbf4489384588442224c01f74b6f63739e50b089d54b98371
+service:
+  type: ClusterIP
+ingress:
+  enabled: false
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 750m
+    memory: 512Mi

@@ -1,0 +1,101 @@
+replicas: 1
+podLabels:
+  observability.egon.top/component: tempo
+securityContext:
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  fsGroupChangePolicy: OnRootMismatch
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+serviceAccount:
+  automountServiceAccountToken: false
+tempo:
+  registry: harbor.k8s.internal.egon.top
+  repository: stage12-observability/tempo
+  tag: 3.1.1@sha256:24ded48437b982348fdb52d6353d6e0a6ea519e57b0517d6065d419112d4032c
+  pullSecrets: [stage12-harbor-pull]
+  reportingEnabled: false
+  retention: 168h
+  resources:
+    requests:
+      cpu: 125m
+      memory: 768Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: [ALL]
+    readOnlyRootFilesystem: true
+  extraEnvFrom:
+    - secretRef:
+        name: cnpl-12-tempo-rgw
+  extraEnv:
+    - name: GOMEMLIMIT
+      value: 768MiB
+  extraVolumeMounts:
+    - name: rgw-ca
+      mountPath: /etc/stage12-ca
+      readOnly: true
+  liveStore:
+    max_block_duration: 5m
+  storage:
+    trace:
+      backend: s3
+      s3:
+        bucket: cnpl-12-tempo
+        endpoint: s3.svc.internal.egon.top:443
+        region: us-east-1
+        forcepathstyle: true
+        insecure: false
+        tls_ca_path: /etc/stage12-ca/ca.crt
+        tls_server_name: s3.svc.internal.egon.top
+      wal:
+        path: /var/tempo/wal
+  receivers:
+    jaeger:
+      protocols:
+        grpc: {endpoint: "127.0.0.1:14250"}
+        thrift_binary: {endpoint: "127.0.0.1:6832"}
+        thrift_compact: {endpoint: "127.0.0.1:6831"}
+        thrift_http: {endpoint: "127.0.0.1:14268"}
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
+  metricsGenerator:
+    enabled: true
+    storage:
+      path: /var/tempo/metrics
+      remote_write:
+        - url: http://prometheus.observability.svc.cluster.local:9090/api/v1/write
+          send_exemplars: true
+    registry:
+      external_labels:
+        source: tempo
+  overrides:
+    defaults:
+      metrics_generator:
+        processors: [service-graphs, span-metrics]
+extraVolumes:
+  - name: rgw-ca
+    configMap:
+      name: stage12-internal-ca
+persistence:
+  enabled: true
+  enableStatefulSetAutoDeletePVC: false
+  size: 1Gi
+  storageClassName: ceph-rbd
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values: [infra01, infra02, worker01, worker02]

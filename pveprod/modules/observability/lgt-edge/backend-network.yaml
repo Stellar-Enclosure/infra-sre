@@ -1,0 +1,69 @@
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: stage12-lgt
+  namespace: observability
+specs:
+  - endpointSelector:
+      matchLabels:
+        observability.egon.top/component: loki
+    ingress:
+      - fromEndpoints:
+          - matchLabels:
+              io.kubernetes.pod.namespace: observability
+            matchExpressions:
+              - key: observability.egon.top/component
+                operator: In
+                values: [grafana, ingest, alloy-cluster]
+          - matchLabels:
+              io.kubernetes.pod.namespace: observability-node
+              observability.egon.top/component: alloy-node
+        toPorts:
+          - ports: [{port: "3100", protocol: TCP}]
+  - endpointSelector:
+      matchLabels:
+        observability.egon.top/component: tempo
+    ingress:
+      - fromEndpoints:
+          - matchLabels:
+              observability.egon.top/component: grafana
+        toPorts:
+          - ports: [{port: "3200", protocol: TCP}]
+      - fromEndpoints:
+          - matchLabels:
+              observability.egon.top/component: alloy-cluster
+        toPorts:
+          - ports:
+              - {port: "4317", protocol: TCP}
+              - {port: "4318", protocol: TCP}
+    egress:
+      - toEndpoints:
+          - matchLabels:
+              observability.egon.top/component: prometheus
+        toPorts:
+          - ports: [{port: "9090", protocol: TCP}]
+  - endpointSelector:
+      matchLabels:
+        observability.egon.top/component: grafana
+    ingress:
+      - fromEndpoints:
+          - matchLabels:
+              observability.egon.top/component: ingest
+        toPorts:
+          - ports: [{port: "3000", protocol: TCP}]
+    egress:
+      - toEndpoints:
+          - matchLabels:
+              observability.egon.top/component: loki
+        toPorts:
+          - ports: [{port: "3100", protocol: TCP}]
+      - toEndpoints:
+          - matchLabels:
+              observability.egon.top/component: tempo
+        toPorts:
+          - ports: [{port: "3200", protocol: TCP}]
+      - toEndpoints:
+          - matchLabels:
+              observability.egon.top/component: prometheus
+        toPorts:
+          - ports: [{port: "9090", protocol: TCP}]

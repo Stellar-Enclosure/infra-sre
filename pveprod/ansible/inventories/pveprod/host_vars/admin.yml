@@ -1,0 +1,21 @@
+---
+# admin 既是管理控制端也是受管主机，使用本地连接与专属 venv Python（不另建 localhost）。
+ansible_connection: local
+ansible_python_interpreter: /home/ops/.venvs/cnpl-ansible/bin/python
+
+# Mac 通过 PVE L2TP/IPsec (ppp* -> vmbr1) 直连 admin 172.22.92.15:22，源地址来自 10.77.21.0/24。
+host_firewall_ssh_sources:
+  - 10.77.21.0/24
+  - 172.22.92.1/32
+  - 172.22.92.15/32
+
+# Demo GitOps HTTPS Webhook 仅从 GitLab VM 到达 admin 中继。
+host_firewall_role_rich_rules:
+  - 'rule family="ipv4" source address="172.22.92.13/32" port port="9443" protocol="tcp" accept'
+
+# 在 admin 安装 skopeo 用于 Harbor OCI 只读验收与镜像检查。
+registry_client_install_skopeo: true
+
+# 在 admin 启用 Docker CE / Kubernetes / Ceph Nexus 私服仓库以便安装管理工具。
+repo_client_k8s_enabled: true
+repo_client_ceph_enabled: true

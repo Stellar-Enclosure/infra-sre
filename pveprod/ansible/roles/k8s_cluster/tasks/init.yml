@@ -1,0 +1,84 @@
+---
+- name: 新建 kubeadm 控制平面
+  when: k8s_cluster_node_state.stdout == 'fresh'
+  block:
+    - name: 在自举前登记本轮基础镜像物料
+      ansible.builtin.copy:
+        content: "{{ k8s_cluster_core_material_hash }}\n"
+        dest: "{{ k8s_cluster_host_state }}/core-material.sha256"
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: 写入首次自举的 kube-vip 静态 Pod
+      ansible.builtin.template:
+        src: kube-vip.yaml.j2
+        dest: "{{ k8s_cluster_vip_manifest }}"
+        owner: root
+        group: root
+        mode: "0600"
+        force: false
+      vars:
+        k8s_cluster_vip_auth_path: /etc/kubernetes/super-admin.conf
+
+    - name: 自举 cp01，保留仅 root 可读的原始日志并防止重复初始化
+      ansible.builtin.shell: |
+        set -euo pipefail
+        umask 077
+        mkdir "$CNPL_0704_STATE/init.started"
+        log=$(mktemp "$CNPL_0704_STATE/init.XXXXXXXX.log")
+        printf '%s\n' "$log"
+        kubeadm init --config "$CNPL_0704_STATE/init.yaml" >"$log" 2>&1
+      args:
+        executable: /bin/bash
+      environment:
+        CNPL_0704_STATE: "{{ k8s_cluster_host_state }}"
+      register: k8s_cluster_init_result
+      failed_when: false
+
+    - name: 初次初始化失败时停止批次
+      ansible.builtin.assert:
+        that: k8s_cluster_init_result.rc == 0
+        fail_msg: "kubeadm init 未完成。保留状态和私有日志 {{ k8s_cluster_init_result.stdout | trim }}，排查后再决定恢复。"
+        quiet: true
+
+    - name: 从本机 API 读取新集群 UID
+      ansible.builtin.command:
+        argv: "{{ k8s_cluster_kubectl_local + ['get', 'namespace', 'kube-system', '-o', 'jsonpath={.metadata.uid}'] }}"
+      register: k8s_cluster_init_uid
+      changed_when: false
+      failed_when: k8s_cluster_init_uid.rc != 0 or not (k8s_cluster_init_uid.stdout is match(k8s_cluster_uid_pattern))
+
+    - name: 保存 cp01 自举并核验的集群 UID
+      ansible.builtin.copy:
+        content: "{{ k8s_cluster_init_uid.stdout }}\n"
+        dest: "{{ k8s_cluster_host_state }}/cluster.uid"
+        owner: root
+        group: root
+        mode: "0600"
+        force: false
+
+- name: 记录本次已确认的集群 UID
+  ansible.builtin.set_fact:
+    k8s_cluster_live_uid: "{{ k8s_cluster_init_uid.stdout if k8s_cluster_node_state.stdout == 'fresh' else k8s_cluster_uid_before }}"
+
+- name: 安装 kube-vip 稳态身份的 kube-system Lease 精细权限
+  ansible.builtin.command:
+    argv: "{{ k8s_cluster_kubectl_local + ['apply', '-f', '-'] }}"
+    stdin: "{{ lookup('template', 'kube-vip-rbac.yaml.j2') }}"
+  register: k8s_cluster_apply_vip_rbac
+  changed_when: k8s_cluster_apply_vip_rbac.stdout is search(' (created|configured)')
+
+- name: 获取 cp01 的稳态 kube-vip 与可用 etcd
+  ansible.builtin.include_tasks: verify-cp.yml
+  vars:
+    k8s_cluster_expected_etcd_hosts: "{{ ['cp01'] | union(k8s_cluster_registered_nodes | map(attribute='metadata.name') | intersect(groups['control_plane'])) }}"
+
+- name: 确认 API VIP 已能完成鉴权访问
+  ansible.builtin.command:
+    argv: "{{ k8s_cluster_kubectl_vip + ['get', '--raw=/readyz'] }}"
+  register: k8s_cluster_api_vip_ready
+  until: k8s_cluster_api_vip_ready.rc == 0 and k8s_cluster_api_vip_ready.stdout == 'ok'
+  delay: 3
+  retries: 40
+  changed_when: false

@@ -1,0 +1,98 @@
+---
+- name: 核对执行端是 admin VM 的 ops 账号
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.hostname == 'admin'
+      - ansible_facts.user_id == 'ops'
+      - ansible_facts.default_ipv4.address == '172.22.92.15'
+      - ansible_facts.default_ipv4.gateway == '172.22.92.1'
+    fail_msg: 在登记的 admin VM 上以 ops 账号从 pveprod/ansible 运行。
+    quiet: true
+
+- name: 核对已提供 Harbor 摘要清单
+  ansible.builtin.assert:
+    that:
+      - pveprod_0704_kubernetes_version | default('') is match('^v1\.35\.10$')
+      - pveprod_0704_kubeadm_image_repository | default('') == 'harbor.k8s.internal.egon.top/bootstrap'
+      - pveprod_0704_kube_vip_image | default('') is match('^harbor\.k8s\.internal\.egon\.top/bootstrap/kube-vip(@sha256:[0-9a-f]{64})$')
+      - pveprod_0704_kubeadm_images | default({}) is mapping
+    fail_msg: 通过 -e @<materials.json> 提供 07-04 物料清单，版本必须对应 07-02 已安装的 v1.35.10。
+    quiet: true
+
+- name: 检查 admin kubectl 版本
+  ansible.builtin.command: kubectl version --client -o json
+  register: k8s_cluster_admin_version
+  changed_when: false
+  check_mode: false
+  failed_when: (k8s_cluster_admin_version.stdout | from_json).clientVersion.gitVersion != pveprod_0704_kubernetes_version
+
+- name: 检查 admin kubeadm 版本
+  ansible.builtin.command: kubeadm version -o short
+  register: k8s_cluster_admin_kubeadm
+  changed_when: false
+  check_mode: false
+  failed_when: k8s_cluster_admin_kubeadm.rc != 0 or k8s_cluster_admin_kubeadm.stdout != pveprod_0704_kubernetes_version
+
+- name: 核对 admin 的 DNS 将 API 名称唯一解析至登记 VIP
+  ansible.builtin.command: "dig +short A {{ k8s_cluster_api_fqdn }}"
+  register: k8s_cluster_dns
+  changed_when: false
+  check_mode: false
+  failed_when: k8s_cluster_dns.rc != 0 or k8s_cluster_dns.stdout_lines != [k8s_cluster_api_vip]
+
+- name: 用当前 kubeadm 取得 Harbor 镜像标签清单
+  ansible.builtin.command:
+    argv:
+      - kubeadm
+      - config
+      - images
+      - list
+      - "--kubernetes-version={{ pveprod_0704_kubernetes_version }}"
+      - "--image-repository={{ pveprod_0704_kubeadm_image_repository }}"
+  register: k8s_cluster_image_tags
+  changed_when: false
+  check_mode: false
+
+- name: 核对 kube-proxy 以外的完整镜像集合
+  ansible.builtin.assert:
+    that:
+      - pveprod_0704_kubeadm_images.keys() | sort == (k8s_cluster_image_tags.stdout_lines | reject('search', '/kube-proxy:') | sort)
+    fail_msg: 物料清单必须准确覆盖 kubeadm 镜像集合，跳过 kube-proxy，包含 pause。
+    quiet: true
+
+- name: 核对每个标签与摘要在同一个 Harbor 仓库
+  ansible.builtin.assert:
+    that:
+      - item.value is match('^' ~ (item.key.rsplit(':', 1)[0] | regex_escape) ~ '@sha256:[0-9a-f]{64}$')
+    quiet: true
+  loop: "{{ pveprod_0704_kubeadm_images | dict2items }}"
+
+- name: 核对 Harbor 访问的内部 CA 与公共 registry 端点
+  ansible.builtin.uri:
+    url: https://harbor.k8s.internal.egon.top/v2/
+    status_code: [200, 401]
+    use_proxy: false
+    validate_certs: true
+    timeout: 10
+  check_mode: false
+
+- name: 检查 ops kubeconfig 和集群 UID 文件
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+  register: k8s_cluster_admin_files
+  loop:
+    - "{{ k8s_cluster_admin_kubeconfig }}"
+    - "{{ k8s_cluster_admin_uid }}"
+
+- name: 确认已有管理文件使用 ops 私有权限
+  ansible.builtin.assert:
+    that:
+      - not item.stat.exists or (item.stat.isreg and item.stat.mode == '0600' and item.stat.pw_name == 'ops')
+    fail_msg: "拒绝读取或覆盖权限异常的管理文件 {{ item.item }}。"
+    quiet: true
+  loop: "{{ k8s_cluster_admin_files.results }}"
+  loop_control:
+    label: "{{ item.item }}"

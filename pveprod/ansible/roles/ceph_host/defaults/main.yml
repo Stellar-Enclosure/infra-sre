@@ -1,0 +1,11 @@
+---
+ceph_host_packages:
+  - podman-6.1.4-1.el10_3.x86_64
+  - lvm2-2.03.41-3.el10.x86_64
+  - gdisk-1.0.10-2.el10_0.x86_64
+  - cephadm-20.2.5-1.el10s.noarch
+  - ceph-common-20.2.5-1.el10s.x86_64
+  - python3-cryptography
+
+ceph_host_image: harbor.k8s.internal.egon.top/bootstrap/ceph:v20.2.5
+ceph_host_osd_by_id: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1

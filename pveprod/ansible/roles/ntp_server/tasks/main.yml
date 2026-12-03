@@ -1,0 +1,55 @@
+---
+- name: 服务端时间同步配置（仅对 ntp_servers 组生效，05 默认仅上游同步）
+  when: "'ntp_servers' in group_names"
+  block:
+    - name: 渲染服务端 /etc/chrony.conf
+      ansible.builtin.template:
+        src: chrony-server.conf.j2
+        dest: /etc/chrony.conf
+        owner: root
+        group: root
+        mode: "0644"
+      notify: 重启 chronyd
+
+    - name: 确保 chronyd 开机启动并运行
+      ansible.builtin.systemd_service:
+        name: chronyd
+        enabled: true
+        state: started
+
+    - name: 立即应用 chronyd 变更
+      ansible.builtin.meta: flush_handlers
+
+    - name: 等待 chrony 选定上游并进入同步
+      ansible.builtin.command: chronyc waitsync 10 0 0 3
+      changed_when: false
+      check_mode: false
+
+    - name: 读取 chrony 上游列表与跟踪状态
+      ansible.builtin.command: chronyc sources -n
+      register: ntp_server_sources_out
+      changed_when: false
+      check_mode: false
+
+    - name: 断言已有实际选中的时间上游（^*）
+      ansible.builtin.assert:
+        that:
+          - "ntp_server_sources_out.stdout is search('(?m)^\\^\\*')"
+        fail_msg: "ntp_server chrony 尚未选定可用上游:\n{{ ntp_server_sources_out.stdout }}"
+        quiet: true
+
+    - name: 05 仅上游同步模式下确认未对外监听 UDP 123
+      ansible.builtin.shell: "ss -ulnp | grep -q ':123 '"
+      register: ntp_server_port123
+      changed_when: false
+      failed_when: ntp_server_port123.rc == 0
+      check_mode: false
+      when: not (ntp_server_serve_clients | bool)
+
+    - name: 正式服务模式下确认已监听 UDP 123
+      ansible.builtin.shell: "ss -ulnp | grep -q ':123 '"
+      register: ntp_server_listen123
+      changed_when: false
+      failed_when: ntp_server_listen123.rc != 0
+      check_mode: false
+      when: ntp_server_serve_clients | bool

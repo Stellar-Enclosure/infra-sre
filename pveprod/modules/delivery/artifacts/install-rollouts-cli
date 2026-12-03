@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+[[ "$(hostname -s)" == admin && "$HOME" == /home/ops ]]
+
+registry=harbor.k8s.internal.egon.top
+artifact_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+sandbox=$(mktemp -d)
+install_file="$HOME/.local/bin/kubectl-argo-rollouts"
+trap 'rm -rf -- "$sandbox"' EXIT
+export registry sandbox
+
+IFS=$'\t' read -r name version release_url release_sha layer_sha image_binary_sha < <(
+    awk -F '\t' '$1 == "kubectl-argo-rollouts"' "$artifact_dir/admin-tools.tsv"
+)
+manifest_sha=$(awk -F '\t' '$1 == "kubectl-argo-rollouts" { print $3 }' "$artifact_dir/images.tsv")
+python3 - <<'PY'
+import base64
+import json
+import os
+from pathlib import Path
+
+robots = json.loads((Path.home() / ".cnpl-secrets/stage11-harbor-robots.json").read_text())
+record = robots["platform-argocd"]
+auth = base64.b64encode(f"{record['name']}:{record['secret']}".encode()).decode()
+data = {"auths": {os.environ["registry"]: {"auth": auth}}}
+(Path(os.environ["sandbox"]) / "auth.json").write_text(json.dumps(data))
+PY
+
+ref="$registry/stage11-platform/$name@$manifest_sha"
+skopeo copy --quiet --preserve-digests --src-authfile "$sandbox/auth.json" "docker://$ref" "dir:$sandbox/image"
+printf '%s  %s\n' "${manifest_sha#sha256:}" "$sandbox/image/manifest.json" | sha256sum --check
+jq -e --arg layer "$layer_sha" 'any(.layers[]; .digest == $layer)' "$sandbox/image/manifest.json" >/dev/null
+blob="$sandbox/image/${layer_sha#sha256:}"
+printf '%s  %s\n' "${layer_sha#sha256:}" "$blob" | sha256sum --check
+tar -xOf "$blob" "bin/$name" > "$sandbox/$name"
+printf '%s  %s\n' "$image_binary_sha" "$sandbox/$name" | sha256sum --check
+
+mkdir -p -- "$(dirname -- "$install_file")"
+if [[ ! -e "$install_file" && ! -L "$install_file" ]]; then
+    chmod 0755 "$sandbox/$name"
+    mv --no-clobber "$sandbox/$name" "$install_file"
+fi
+[[ -f "$install_file" && ! -L "$install_file" ]]
+installed=$(sha256sum "$install_file")
+[[ "${installed%% *}" == "$image_binary_sha" || "${installed%% *}" == "$release_sha" ]] || {
+    printf 'Existing CLI has unexpected SHA-256: %s\n' "$install_file" >&2
+    exit 1
+}
+PATH="$HOME/.local/bin:$PATH" kubectl argo rollouts version | tee "$sandbox/version"
+grep -Eq "^kubectl-argo-rollouts: ${version//./\\.}(\+|$)" "$sandbox/version"

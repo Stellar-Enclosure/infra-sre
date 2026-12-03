@@ -1,0 +1,38 @@
+---
+- name: 安装控制端基础工具包
+  ansible.builtin.dnf:
+    name: "{{ admin_tools_packages }}"
+    state: present
+
+- name: 确保管理用户 .ssh 目录权限为 0700
+  ansible.builtin.file:
+    path: "/home/{{ admin_tools_user }}/.ssh"
+    state: directory
+    owner: "{{ admin_tools_user }}"
+    group: "{{ admin_tools_group }}"
+    mode: "0700"
+
+- name: 确保管理用户 known_hosts 存在且权限受控
+  ansible.builtin.file:
+    path: "/home/{{ admin_tools_user }}/.ssh/known_hosts"
+    state: touch
+    owner: "{{ admin_tools_user }}"
+    group: "{{ admin_tools_group }}"
+    mode: "0600"
+    modification_time: preserve
+    access_time: preserve
+
+- name: 核对控制端运行环境、所需模块加载与台账一致性（不触发安装或升级）
+  ansible.builtin.command: >-
+    {{ admin_tools_venv }}/bin/python {{ playbook_dir }}/../scripts/bootstrap-helper.py verify-env
+    --venv {{ admin_tools_venv }}
+    --collections {{ playbook_dir }}/../collections
+    --ansible-dir {{ playbook_dir }}/..
+  become: false
+  register: admin_tools_verify
+  changed_when: false
+  check_mode: false
+
+- name: 报告控制端实际运行版本
+  ansible.builtin.debug:
+    msg: "{{ admin_tools_verify.stdout_lines }}"

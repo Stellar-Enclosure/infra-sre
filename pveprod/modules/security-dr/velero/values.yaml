@@ -1,0 +1,77 @@
+upgradeCRDs: false
+cleanUpCRDs: false
+deployNodeAgent: false
+snapshotsEnabled: false
+rbac:
+  create: false
+  clusterAdministrator: false
+serviceAccount:
+  server:
+    name: stage13-velero
+credentials:
+  useSecret: true
+  existingSecret: stage13-velero-s3
+image:
+  repository: harbor.k8s.internal.egon.top/stage13-recovery/velero
+  imagePullSecrets: [stage13-harbor-pull]
+podLabels:
+  recovery.cnpl.egon.top/component: velero
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile: {type: RuntimeDefault}
+containerSecurityContext: &containerSecurity
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: {drop: [ALL]}
+resources:
+  requests: {cpu: 150m, memory: 192Mi, ephemeral-storage: 128Mi}
+  limits: {cpu: '1', memory: 512Mi, ephemeral-storage: 768Mi}
+terminationGracePeriodSeconds: 60
+revisionHistoryLimit: 3
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values: [infra01, infra02, worker01, worker02]
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        preference:
+          matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values: [infra01, infra02]
+initContainers:
+  - name: aws-object-store
+    image: rendered-from-lock
+    imagePullPolicy: IfNotPresent
+    securityContext: *containerSecurity
+    resources:
+      requests: {cpu: 20m, memory: 16Mi, ephemeral-storage: 16Mi}
+      limits: {cpu: 200m, memory: 128Mi, ephemeral-storage: 256Mi}
+    volumeMounts:
+      - name: plugins
+        mountPath: /target
+metrics:
+  enabled: true
+  serviceMonitor: {autodetect: false, enabled: false}
+  prometheusRule: {autodetect: false, enabled: false}
+  service:
+    type: ClusterIP
+  podAnnotations: {}
+configuration:
+  disableControllers: gc,backup-repo
+  disableInformerCache: true
+  defaultBackupStorageLocation: stage13
+  defaultBackupTTL: 8760h
+  defaultVolumesToFsBackup: false
+  repositoryMaintenanceJob:
+    repositoryConfigData: null
+  extraEnvVars:
+    - name: AWS_EC2_METADATA_DISABLED
+      value: 'true'

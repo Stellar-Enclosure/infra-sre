@@ -1,0 +1,66 @@
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: ceph-rbd
+  labels: {app.kubernetes.io/part-of: cnpl-0705}
+provisioner: rbd.csi.ceph.com
+reclaimPolicy: Retain
+allowVolumeExpansion: true
+volumeBindingMode: WaitForFirstConsumer
+parameters:
+  clusterID: prodpve92-ceph
+  pool: k8s-rbd
+  imageFeatures: layering
+  mounter: rbd
+  csi.storage.k8s.io/fstype: ext4
+  csi.storage.k8s.io/provisioner-secret-name: ceph-rbd-controller
+  csi.storage.k8s.io/provisioner-secret-namespace: ceph-csi-operator-system
+  csi.storage.k8s.io/controller-expand-secret-name: ceph-rbd-controller
+  csi.storage.k8s.io/controller-expand-secret-namespace: ceph-csi-operator-system
+  csi.storage.k8s.io/node-stage-secret-name: ceph-rbd-node
+  csi.storage.k8s.io/node-stage-secret-namespace: ceph-csi-operator-system
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: ceph-cephfs
+  labels: {app.kubernetes.io/part-of: cnpl-0705}
+provisioner: cephfs.csi.ceph.com
+reclaimPolicy: Retain
+allowVolumeExpansion: true
+volumeBindingMode: Immediate
+parameters:
+  clusterID: prodpve92-ceph
+  fsName: cnpl-cephfs
+  pool: cephfs.cnpl-cephfs.data
+  mounter: kernel
+  csi.storage.k8s.io/provisioner-secret-name: ceph-cephfs-controller
+  csi.storage.k8s.io/provisioner-secret-namespace: ceph-csi-operator-system
+  csi.storage.k8s.io/controller-expand-secret-name: ceph-cephfs-controller
+  csi.storage.k8s.io/controller-expand-secret-namespace: ceph-csi-operator-system
+  csi.storage.k8s.io/node-stage-secret-name: ceph-cephfs-node
+  csi.storage.k8s.io/node-stage-secret-namespace: ceph-csi-operator-system
+---
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: ceph-rbd
+  labels: {app.kubernetes.io/part-of: cnpl-0705}
+driver: rbd.csi.ceph.com
+deletionPolicy: Retain
+parameters:
+  clusterID: prodpve92-ceph
+  csi.storage.k8s.io/snapshotter-secret-name: ceph-rbd-controller
+  csi.storage.k8s.io/snapshotter-secret-namespace: ceph-csi-operator-system
+---
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: ceph-cephfs
+  labels: {app.kubernetes.io/part-of: cnpl-0705}
+driver: cephfs.csi.ceph.com
+deletionPolicy: Retain
+parameters:
+  clusterID: prodpve92-ceph
+  csi.storage.k8s.io/snapshotter-secret-name: ceph-cephfs-controller
+  csi.storage.k8s.io/snapshotter-secret-namespace: ceph-csi-operator-system

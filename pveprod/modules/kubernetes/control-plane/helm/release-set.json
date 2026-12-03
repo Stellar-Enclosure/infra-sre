@@ -1,0 +1,161 @@
+{
+  "kubernetes_version": "v1.35.10",
+  "bootstrap_repository": "harbor.k8s.internal.egon.top/bootstrap",
+  "kubeadm_images": [
+    {
+      "source": "registry.k8s.io/kube-apiserver:v1.35.10",
+      "destination": "harbor.k8s.internal.egon.top/bootstrap/kube-apiserver:v1.35.10",
+      "digest": "sha256:6fd7dde6f0f53f2ce509a6a4f86f29bf022fd67fa8040fc9559b1b66636ccafd",
+      "upstream_index": "sha256:4118da42e405208fd5df1e86796f353816de7c77f8530f64011361b8f9c77e07"
+    },
+    {
+      "source": "registry.k8s.io/kube-controller-manager:v1.35.10",
+      "destination": "harbor.k8s.internal.egon.top/bootstrap/kube-controller-manager:v1.35.10",
+      "digest": "sha256:51a7161626fa4ec76ec54c9f19c8f5dbc3e4894dfa7ec971a4f7cb8e1a329759",
+      "upstream_index": "sha256:c18a4c9eafeb00c6febee8d714dce39a852a72d20fadbe0a13ad163e776bef85"
+    },
+    {
+      "source": "registry.k8s.io/kube-scheduler:v1.35.10",
+      "destination": "harbor.k8s.internal.egon.top/bootstrap/kube-scheduler:v1.35.10",
+      "digest": "sha256:a6174da25480336f242347f3540110b72c01154bc30cdb3248e923dbb807d7e9",
+      "upstream_index": "sha256:c2a47ed697e1ff8f2e01e1ed32f9cf9c5cf55aa1d66ed59dc0d38e7f941695c8"
+    },
+    {
+      "source": "registry.k8s.io/etcd:3.6.6-0",
+      "destination": "harbor.k8s.internal.egon.top/bootstrap/etcd:3.6.6-0",
+      "digest": "sha256:5279f56db4f32772bb41e47ca44c553f5c87a08fdf339d74c23a4cdc3c388d6a",
+      "upstream_index": "sha256:60a30b5d81b2217555e2cfb9537f655b7ba97220b99c39ee2e162a7127225890"
+    },
+    {
+      "source": "registry.k8s.io/coredns/coredns:v1.13.1",
+      "destination": "harbor.k8s.internal.egon.top/bootstrap/coredns:v1.13.1",
+      "digest": "sha256:246e7333fde10251c693b68f13d21d6d64c7dbad866bbfa11bd49315e3f725a7",
+      "upstream_index": "sha256:9b9128672209474da07c91439bf15ed704ae05ad918dd6454e5b6ae14e35fee6"
+    },
+    {
+      "source": "registry.k8s.io/pause:3.10.1",
+      "destination": "harbor.k8s.internal.egon.top/bootstrap/pause:3.10.1",
+      "digest": "sha256:e5b941ef8f71de54dc3a13398226c269ba217d06650a21bd3afcf9d890cf1f41"
+    }
+  ],
+  "kube_vip_image": {
+    "source": "ghcr.io/kube-vip/kube-vip:v1.3.2",
+    "destination": "harbor.k8s.internal.egon.top/bootstrap/kube-vip:v1.3.2",
+    "digest": "sha256:686f5858b7ed53fab58099424b048b680c5418084739a5d431d23a22a761b116",
+    "upstream_index": "sha256:50b25c001fe19628a932b42ec6f8ec31bb65a5e1811a723a57ceddbc5cd5aade"
+  },
+  "charts": {
+    "cilium": {
+      "namespace": "kube-system",
+      "version": "1.20.5",
+      "app_version": "1.20.5",
+      "url": "https://helm.cilium.io/cilium-1.20.5.tgz",
+      "sha256": "0c7592eb75179ecf46dd3ec22145916f0164c4401214ea15afb5b230b1d11a21",
+      "images": [
+        {
+          "source": "quay.io/cilium/cilium:v1.20.5",
+          "destination": "harbor.k8s.internal.egon.top/bootstrap/pveprod-0704/cilium:v1.20.5",
+          "digest": "sha256:a54ced05354670afb7fecd075e91130dff5cca16518da7ff3d1ef093c5c2d0ae",
+          "upstream_index": "sha256:aa72499f075ad729947ea91b026218aceba24f1a8e4534bf36b8368c7c561526"
+        },
+        {
+          "source": "quay.io/cilium/hubble-relay:v1.20.5",
+          "destination": "harbor.k8s.internal.egon.top/bootstrap/pveprod-0704/hubble-relay:v1.20.5",
+          "digest": "sha256:6ca44ab6d74e453313ac63d87aa4613b8e6472cd030100b2414be9e32a0c8590",
+          "upstream_index": "sha256:d0b3f5b944adc4a79f82ac51bcdc2d723b734c2c97872d8551626ad48b3c5538"
+        },
+        {
+          "source": "quay.io/cilium/hubble-ui-backend:v0.13.6",
+          "destination": "harbor.k8s.internal.egon.top/bootstrap/pveprod-0704/hubble-ui-backend:v0.13.6",
+          "digest": "sha256:3eff36c5d7adf4c2bf1f9057f1082378fa9aece426464c793406d575215143ca",
+          "upstream_index": "sha256:83b3fc763f3d49948c306bf49b08277383e195904b9ca5c0c0022b2112628787"
+        },
+        {
+          "source": "quay.io/cilium/hubble-ui:v0.13.6",
+          "destination": "harbor.k8s.internal.egon.top/bootstrap/pveprod-0704/hubble-ui:v0.13.6",
+          "digest": "sha256:baaa170c8c3012f84c3da2522a09d1e4c81dba3ec6e7aa9ef0825d6a83539b32",
+          "upstream_index": "sha256:049a80a03585c043d0c3121bdc518c72b0fd42bae07e4bcce0fdb8f1e88041d0"
+        },
+        {
+          "source": "quay.io/cilium/operator-generic:v1.20.5",
+          "destination": "harbor.k8s.internal.egon.top/bootstrap/pveprod-0704/operator-generic:v1.20.5",
+          "digest": "sha256:3362404f43b6a01cf6e370fb637dac427b7b0259ff2629faa9e5b665121a3a76",
+          "upstream_index": "sha256:c6e7de6665aa9701db86c4fe46828a75a0d167afe084a9ffb5bce34b2c4fa8c4"
+        }
+      ]
+    },
+    "headlamp": {
+      "namespace": "headlamp",
+      "version": "0.46.0",
+      "app_version": "0.46.0",
+      "url": "https://github.com/kubernetes-sigs/headlamp/releases/download/headlamp-helm-0.46.0/headlamp-0.46.0.tgz",
+      "sha256": "faa471a8c5c55125b3dceed1cf73000e1ced18f07e2088e5e12e75292fb9ae62",
+      "images": [
+        {
+          "source": "ghcr.io/headlamp-k8s/headlamp:v0.46.0",
+          "destination": "harbor.k8s.internal.egon.top/bootstrap/pveprod-0704/headlamp:v0.46.0",
+          "digest": "sha256:fcc6a6b011a8c0adbf4489384588442224c01f74b6f63739e50b089d54b98371",
+          "upstream_index": "sha256:8a0ef97527544baa2b35825940ddf4db6e2d09c30cd5aa31fd269ff604cc8b75"
+        }
+      ]
+    },
+    "rancher": {
+      "namespace": "cattle-system",
+      "version": "2.15.3",
+      "app_version": "v2.15.3",
+      "url": "https://releases.rancher.com/server-charts/stable/rancher-2.15.3.tgz",
+      "sha256": "343888c66421a9f5666b562cdfeca751d63da994edbe7b1b36752f8ffcf5ecd4",
+      "images": [
+        {
+          "source": "docker.io/rancher/cluster-api-controller:v1.13.3",
+          "destination": "harbor.k8s.internal.egon.top/bootstrap/rancher/cluster-api-controller:v1.13.3",
+          "digest": "sha256:d639e675ff9bbaead8e84dc2e8b9337b2fecdb1d0a409ee24eaed9d314f109c7",
+          "upstream_index": "sha256:80f8775553807ddba520dcbfd84da42fbfdfbd36036fc2f9238b1ad423649309"
+        },
+        {
+          "source": "docker.io/rancher/fleet-agent:v0.16.3",
+          "destination": "harbor.k8s.internal.egon.top/bootstrap/rancher/fleet-agent:v0.16.3",
+          "digest": "sha256:25b52b67fcbd208b80e624b6a702ee546a69e6bf4b31820ff8c29a9553b7e573",
+          "upstream_index": "sha256:a657a2a3a93ae55499b2082c9143d19e7ecbbb64268d758782f7393ade54e02d"
+        },
+        {
+          "source": "docker.io/rancher/fleet:v0.16.3",
+          "destination": "harbor.k8s.internal.egon.top/bootstrap/rancher/fleet:v0.16.3",
+          "digest": "sha256:30443dbde39dd2cb066d1d3b13259781fa34cba0a5cd2d4c0653ba377e7997fe",
+          "upstream_index": "sha256:a1696682faa60a6b76e9a79963ec20fc2b0bacd82b0c64d3159d9e869a79b8e8"
+        },
+        {
+          "source": "docker.io/rancher/rancher-agent:v2.15.3",
+          "destination": "harbor.k8s.internal.egon.top/bootstrap/rancher/rancher-agent:v2.15.3",
+          "digest": "sha256:0c62254cd50c56f0f9170e706e8c481645ab557a1c41d5ec3583c4163272c03d",
+          "upstream_index": "sha256:4cf966019a4400a49b113025e490f66c271f93983948d67050a7ef34ca19fc3d"
+        },
+        {
+          "source": "docker.io/rancher/rancher-webhook:v0.11.4",
+          "destination": "harbor.k8s.internal.egon.top/bootstrap/rancher/rancher-webhook:v0.11.4",
+          "digest": "sha256:d21683f0e0de50b783d5d1fc7dee9867d875544e3259b2d78650268166c126c8",
+          "upstream_index": "sha256:4f20823ddc604c9d07248c88f2631ed32606945bf4871a740c855d5d73e5cfb7"
+        },
+        {
+          "source": "docker.io/rancher/rancher:v2.15.3",
+          "destination": "harbor.k8s.internal.egon.top/bootstrap/rancher/rancher:v2.15.3",
+          "digest": "sha256:75c2bb84d76981f44e2dc7faa7a65dc09c64dc406b59b1d81289acf95e47ffff",
+          "upstream_index": "sha256:3f3a50c6e49c1cf5b4673bef236e0f260f36055de4d073438e38c441dc97aa9b"
+        },
+        {
+          "source": "docker.io/rancher/remotedialer-proxy:v0.8.3",
+          "destination": "harbor.k8s.internal.egon.top/bootstrap/rancher/remotedialer-proxy:v0.8.3",
+          "digest": "sha256:ad0c700e8e13d6c438363f2d92f6b0b3f763fc52f3d3767a20a1a196719bde75",
+          "upstream_index": "sha256:c9d39608766caad24fa1d84531a0eb17d7a2fb396dfa04aeba5be544ad763f7a"
+        },
+        {
+          "source": "docker.io/rancher/shell:v0.8.3",
+          "destination": "harbor.k8s.internal.egon.top/bootstrap/rancher/shell:v0.8.3",
+          "digest": "sha256:05c74830a94ac451885ad7cb2628bb19eaedb97e0fbd097cdf3260cf38a22cfc",
+          "upstream_index": "sha256:abb0804d239cae9c137347b0c1175e745ab791d60023ae619f6aa6465fb2da7c"
+        }
+      ]
+    }
+  },
+  "deployment_platform": "linux/amd64"
+}

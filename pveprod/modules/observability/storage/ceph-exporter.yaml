@@ -1,0 +1,14 @@
+service_type: ceph-exporter
+placement:
+  hosts: [storage01, storage02, storage03]
+extra_container_args:
+  - --memory=128m
+  - --cpus=0.25
+# Tentacle 20.2.5 preserves spec.addrs but omits it from the generated config.
+extra_entrypoint_args:
+  - --addrs=127.0.0.1
+spec:
+  addrs: 127.0.0.1
+  port: 9926
+  prio_limit: 5
+  stats_period: 5

@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+[[ $(hostname -s) == admin && $(id -un) == ops && $(getenforce) == Enforcing ]]
+[[ $(sudo -n ceph fsid) == 15168de2-e8b0-11f1-ad19-bc2411da042e ]]
+getent group alloy >/dev/null
+directory=/var/lib/cnpl-stage12-admin-textfile
+sudo -n install -d -o root -g alloy -m 0750 "$directory"
+sudo -n install -m 0644 -o root -g root osd-capacity-metrics.py /usr/local/libexec/cnpl-stage12-osd-capacity.py
+sudo -n tee /etc/systemd/system/cnpl-stage12-osd-capacity.service >/dev/null <<'UNIT'
+[Unit]
+Description=Stage 12 fixed read-only Ceph OSD capacity collector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /usr/local/libexec/cnpl-stage12-osd-capacity.py
+User=root
+Group=root
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/cnpl-stage12-admin-textfile
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+TimeoutStartSec=15s
+UMask=0077
+UNIT
+sudo -n tee /etc/systemd/system/cnpl-stage12-osd-capacity.timer >/dev/null <<'UNIT'
+[Unit]
+Description=Refresh the Stage 12 OSD capacity snapshot
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=1s
+Unit=cnpl-stage12-osd-capacity.service
+
+[Install]
+WantedBy=timers.target
+UNIT
+sudo -n restorecon -R "$directory" /usr/local/libexec/cnpl-stage12-osd-capacity.py \
+  /etc/systemd/system/cnpl-stage12-osd-capacity.service /etc/systemd/system/cnpl-stage12-osd-capacity.timer
+sudo -n systemd-analyze verify /etc/systemd/system/cnpl-stage12-osd-capacity.service /etc/systemd/system/cnpl-stage12-osd-capacity.timer
+sudo -n systemctl daemon-reload
+sudo -n systemctl enable --now cnpl-stage12-osd-capacity.timer
+sudo -n systemctl start cnpl-stage12-osd-capacity.service
+sudo -n systemctl is-active cnpl-stage12-osd-capacity.timer
+sudo -n -u alloy cat "$directory/ceph-osd-capacity.prom" "$directory/ceph-osd-capacity-status.prom"

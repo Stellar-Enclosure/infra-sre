@@ -1,0 +1,41 @@
+---
+alloy_host_version: 1.22.0-1
+alloy_host_ingest_url: https://ingest.k8s.internal.egon.top
+alloy_host_package_root: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/state/cnpl/pveprod-12-artifacts/packages"
+alloy_host_ca: "{{ lookup('ansible.builtin.env', 'HOME') }}/.cnpl-pki/root/ca.crt"
+alloy_host_wal_image: /var/lib/cnpl-stage12-host-alloy/wal.ext4
+alloy_host_wal_path: /var/lib/cnplalloywal
+alloy_host_wal_bytes: 268435456
+alloy_host_memory_high: 192M
+alloy_host_memory_max: 256M
+alloy_host_deb:
+  file: alloy-1.22.0-1.amd64.deb
+  sha256: 29ca37327c02e30ff7cc3a1e0ff3779217f26092a1adc29ff4738f6a9e4370e3
+alloy_host_rpm:
+  file: signed-rpm/alloy-1.22.0-1.amd64.rpm
+  sha256: 993c5a6abe1cffba54acf13084c1bf2d9f802905834e46c5fbcdb774392605fe
+alloy_host_harbor: harbor.k8s.internal.egon.top
+alloy_host_pve_digest: sha256:1eb52bc60b998d4660fed6f178ebd1f276c4a098d1778e0cc25ff01c23bea0dc
+alloy_host_pve_user: cnpl-stage12-monitor@pve
+alloy_host_pve_token: alloy
+alloy_host_pve_root: /opt/cnpl-stage12-pve-exporter/3.10.1/rootfs
+alloy_host_journal_map:
+  prodpve92: [nginx.service, pvedaemon.service, pveproxy.service, pvestatd.service, ipsec.service, xl2tpd.service, mihomo.service, chrony.service]
+  admin: [sshd.service, chronyd.service, stage11-webhook-relay.service, cnpl-stage12-watchdog.service]
+  dns: [named.service, chronyd.service]
+  harbor: [docker.service, cnpl-harbor.service, nginx.service]
+  gitlab: [gitlab-runsvdir.service, chronyd.service]
+  nexus: [nexus.service, nginx.service]
+alloy_host_file_map:
+  harbor:
+    harbor-core: /var/log/harbor/core.log
+    harbor-registry: /var/log/harbor/registry.log
+    harbor-trivy: /var/log/harbor/trivy-adapter.log
+    harbor-jobservice: /var/log/harbor/jobservice.log
+  gitlab:
+    gitlab-puma: /var/log/gitlab/puma/current
+    gitlab-sidekiq: /var/log/gitlab/sidekiq/current
+    gitlab-workhorse: /var/log/gitlab/gitlab-workhorse/current
+    gitlab-gitaly: /var/log/gitlab/gitaly/current
+    gitlab-postgresql: /var/log/gitlab/postgresql/current
+    gitlab-redis: /var/log/gitlab/redis/current

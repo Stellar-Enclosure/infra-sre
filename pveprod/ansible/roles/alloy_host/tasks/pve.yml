@@ -1,0 +1,108 @@
+---
+- name: Install the Debian OCI unpack tool with no container runtime dependencies
+  ansible.builtin.apt:
+    name: umoci=0.4.7+ds-4+b10
+    state: present
+    install_recommends: false
+
+- name: Require the local executable directory
+  ansible.builtin.file:
+    path: /usr/local/libexec
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install PVE exporter reconciliation scripts
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/libexec/cnpl-stage12-{{ item }}"
+    mode: '0750'
+    owner: root
+    group: root
+  loop: [pve-exporter-install, pve-exporter-identity.py, pve-thin-metrics.py, pve-smart-metrics.py]
+
+- name: Copy locked OCI archive pulled by the admin registry reader
+  ansible.builtin.copy:
+    src: "{{ alloy_host_pve_oci_archive | mandatory }}"
+    dest: /var/lib/cnpl-stage12-host-alloy/pve-exporter.oci.tar
+    owner: root
+    group: root
+    mode: '0640'
+
+- name: Unpack the digest-verified OCI root filesystem without a runtime daemon
+  ansible.builtin.command:
+    argv:
+      - /usr/local/libexec/cnpl-stage12-pve-exporter-install
+      - "{{ alloy_host_pve_root }}"
+      - "{{ alloy_host_pve_digest }}"
+      - /var/lib/cnpl-stage12-host-alloy/pve-exporter.oci.tar
+  register: alloy_host_pve_image
+  changed_when: "'installed locked root filesystem' in alloy_host_pve_image.stdout"
+
+- name: Reconcile a user and privilege-separated PVEAuditor token
+  ansible.builtin.command:
+    argv:
+      - /usr/local/libexec/cnpl-stage12-pve-exporter-identity.py
+      - "{{ alloy_host_pve_user }}"
+      - "{{ alloy_host_pve_token }}"
+  register: alloy_host_pve_identity
+  changed_when: "'created Stage 12 PVEAuditor identity' in alloy_host_pve_identity.stdout"
+
+- name: Prepare the published PVE textfile directory
+  ansible.builtin.file:
+    path: /var/lib/cnpl-stage12-pve-textfile
+    state: directory
+    owner: root
+    group: alloy
+    mode: '0750'
+
+- name: Install hardened PVE exporter and bounded textfile collection unit files
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - cnpl-stage12-pve-exporter.service
+    - cnpl-stage12-pve-thin.service
+    - cnpl-stage12-pve-thin.timer
+    - cnpl-stage12-pve-smart.service
+    - cnpl-stage12-pve-smart.timer
+  register: alloy_host_pve_units
+
+- name: Start the local PVE exporter
+  ansible.builtin.systemd_service:
+    name: cnpl-stage12-pve-exporter.service
+    state: "{{ 'restarted' if (alloy_host_pve_units.results[0].changed or alloy_host_pve_image.changed or alloy_host_pve_identity.changed) else 'started' }}"
+    daemon_reload: true
+    enabled: true
+
+- name: Verify local strict-API exporter produces PVE resource metrics
+  ansible.builtin.uri:
+    url: http://127.0.0.1:9221/pve?target=localhost&cluster=1&node=1
+    status_code: [200]
+    use_proxy: false
+    return_content: true
+  register: alloy_host_pve_ready
+  until: alloy_host_pve_ready.status == 200 and 'pve_up{' in alloy_host_pve_ready.content
+  retries: 4
+  delay: 3
+  no_log: true
+
+- name: Enable the fixed-purpose PVE textfile timers
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: started
+    enabled: true
+  loop: [cnpl-stage12-pve-thin.timer, cnpl-stage12-pve-smart.timer]
+
+- name: Verify live PVE textfile generation after service changes
+  ansible.builtin.systemd_service:
+    name: "{{ item.item }}"
+    state: started
+  loop: "{{ alloy_host_pve_units.results[1:] }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.changed and item.item.endswith('.service')

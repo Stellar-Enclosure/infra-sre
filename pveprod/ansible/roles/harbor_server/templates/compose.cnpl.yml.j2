@@ -1,0 +1,17 @@
+services:
+  proxy:
+    ports: !override
+      - "127.0.0.1:8443:8443"
+{% if harbor_server_metrics_enabled %}
+      - "127.0.0.1:9091:9090"
+{% endif %}
+{% if harbor_server_with_trivy %}
+  trivy-adapter:
+    environment:
+      SCANNER_TRIVY_DB_REPOSITORY: "{{ harbor_server_trivy_db_repo }}"
+      SCANNER_TRIVY_JAVA_DB_REPOSITORY: "{{ harbor_server_trivy_java_db_repo }}"
+{% endif %}
+{% if harbor_server_metrics_enabled %}
+  exporter:
+    image: "{{ harbor_server_exporter_image }}"
+{% endif %}

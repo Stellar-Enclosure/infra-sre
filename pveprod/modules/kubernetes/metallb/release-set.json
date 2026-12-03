@@ -1,0 +1,16 @@
+{
+  "kubernetes": "v1.35.10",
+  "kube_system_uid": "d0273516-a649-4372-8292-01e7b69f9b79",
+  "image_proxy": {"project": "proxy-quay-0706", "upstream": "https://quay.nju.edu.cn"},
+  "chart": {
+    "version": "0.16.2",
+    "app_version": "v0.16.2",
+    "sha256": "96667a810bdf9b9d1e6d320af16a4e66c63ba56301bc21005e645cd7a1c298a4",
+    "url": "https://github.com/metallb/metallb/releases/download/metallb-chart-0.16.2/metallb-0.16.2.tgz"
+  },
+  "images": {
+    "controller": "sha256:f31c45f9412e21da684e24f11ddfe5b26f6a996df72e9417b8e93bc80dfc2c27",
+    "speaker": "sha256:9bcf1a453fd531f1f418c9dda38fc283899823d7238332a3bf7eba2a53f97a62"
+  },
+  "probe_image": "harbor.k8s.internal.egon.top/bootstrap/busybox@sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4"
+}

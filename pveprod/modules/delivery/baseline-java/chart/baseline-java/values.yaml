@@ -1,0 +1,21 @@
+replicaCount: 2
+banner: ""
+rollout:
+  enabled: false
+  analysis:
+    enabled: false
+stage12:
+  tracesEndpoint: http://alloy-cluster.observability.svc.cluster.local:4318/v1/traces
+  releaseProbeFailure: false
+  loadProbeEnabled: false
+image:
+  repository: harbor.k8s.internal.egon.top/baseline-java/java
+  digest: ""
+imagePullSecret: baseline-pull
+dataNamespace: data-test
+pgInstance: pg-test
+redisInstance: redis-test
+rabbitInstance: rabbitmq-test
+rabbitVhost: app-test
+migration:
+  fail: false

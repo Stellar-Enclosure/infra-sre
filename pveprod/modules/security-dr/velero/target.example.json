@@ -1,0 +1,10 @@
+{
+  "endpoint": "https://s3.svc.internal.egon.top",
+  "endpoint_ips": ["172.22.92.107"],
+  "cilium_node": "storage02",
+  "bucket": "cnpl-13-velero",
+  "prefix": "stage13",
+  "region": "us-east-1",
+  "ca_file": "/home/ops/.cnpl-pki/root/ca.crt",
+  "credentials_file": "/home/ops/.cnpl-secrets/stage13-rgw/cnpl-13-velero.json"
+}

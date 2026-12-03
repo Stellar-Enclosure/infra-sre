@@ -1,0 +1,103 @@
+---
+- name: 确保 firewalld 开机启动并运行
+  ansible.builtin.systemd_service:
+    name: firewalld
+    enabled: true
+    state: started
+
+- name: 获取默认路由网卡名称
+  ansible.builtin.shell: ip -4 route show default | awk 'NR==1 {print $5}'
+  register: host_firewall_iface
+  changed_when: false
+  check_mode: false
+
+- name: 核对主网卡所属 firewalld 区域
+  ansible.builtin.command: "firewall-cmd --get-zone-of-interface={{ host_firewall_iface.stdout | trim }}"
+  register: host_firewall_current_zone
+  changed_when: false
+  check_mode: false
+
+- name: 断言主网卡位于预期区域
+  ansible.builtin.assert:
+    that:
+      - host_firewall_current_zone.stdout | trim == host_firewall_zone
+    fail_msg: "{{ host_firewall_iface.stdout | trim }} 位于 {{ host_firewall_current_zone.stdout }}，预期 {{ host_firewall_zone }}"
+    quiet: true
+
+- name: 首次变更前备份原始 /etc/firewalld
+  ansible.builtin.command: "cp -a /etc/firewalld {{ host_firewall_backup_dir }}"
+  args:
+    creates: "{{ host_firewall_backup_dir }}"
+
+- name: 写入受管 ipset 定义
+  ansible.builtin.template:
+    src: ipset.xml.j2
+    dest: "/etc/firewalld/ipsets/{{ item.key }}.xml"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ ({(host_firewall_ssh_ipset_name): host_firewall_ssh_sources} | combine(host_firewall_extra_ipsets)) | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  notify: 重载 firewalld
+
+- name: 使 ipset 在写入富规则前生效
+  ansible.builtin.meta: flush_handlers
+
+- name: 先放行来自受控管理源的 SSH（避免移除通用 ssh 服务时断连）
+  ansible.posix.firewalld:
+    zone: "{{ host_firewall_zone }}"
+    rich_rule: "{{ host_firewall_ssh_rich_rule }}"
+    permanent: true
+    immediate: true
+    state: enabled
+
+- name: 合并放行声明的防火墙服务
+  ansible.posix.firewalld:
+    zone: "{{ host_firewall_zone }}"
+    service: "{{ item }}"
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ (host_firewall_services + host_firewall_role_services) | unique }}"
+
+- name: 合并放行声明的防火墙端口
+  ansible.posix.firewalld:
+    zone: "{{ host_firewall_zone }}"
+    port: "{{ item }}"
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ (host_firewall_ports + host_firewall_role_ports) | unique }}"
+
+- name: 合并放行声明的富规则
+  ansible.posix.firewalld:
+    zone: "{{ host_firewall_zone }}"
+    rich_rule: "{{ item }}"
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ (host_firewall_rich_rules + host_firewall_role_rich_rules) | unique }}"
+
+- name: 收口不使用的默认服务（仅移除显式声明项，不清空其他角色规则）
+  ansible.posix.firewalld:
+    zone: "{{ host_firewall_zone }}"
+    service: "{{ item }}"
+    permanent: true
+    immediate: true
+    state: disabled
+  loop: "{{ host_firewall_removed_services }}"
+
+- name: 撤销已退役的受管富规则
+  ansible.posix.firewalld:
+    zone: "{{ host_firewall_zone }}"
+    rich_rule: "{{ item }}"
+    permanent: true
+    immediate: true
+    state: disabled
+  loop: "{{ host_firewall_removed_rich_rules | difference(host_firewall_rich_rules + host_firewall_role_rich_rules) }}"
+
+- name: 校验 firewalld 永久配置合法性
+  ansible.builtin.command: firewall-cmd --check-config
+  changed_when: false
+  check_mode: false

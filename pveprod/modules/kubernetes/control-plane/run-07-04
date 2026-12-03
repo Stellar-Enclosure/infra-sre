@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+usage() {
+    cat <<'EOF'
+在 ProdPVE92 的 admin VM 上，以 ops 运行。
+  run-07-04 prepare [...]    准备 Helm、Harbor Chart 项目及本批或候选物料
+  run-07-04 preflight        只读检查十节点、Ceph、kubeadm 和物料
+  run-07-04 bootstrap        自举三控制平面和七 Worker，安装 Cilium 并验收网络
+  run-07-04 ha               演练 API VIP 切换及 etcd 多数派，恢复原节点
+  run-07-04 stage EXPORT TLS_DIR  安装面板并用内网和公网 TLS 材料导出 PVE 配置
+  run-07-04 finish           在 PVE 应用入口后启用内部 DNS，再验收
+  run-07-04 verify           只读检查节点、面板、私网 HTTPS 和入口策略
+  run-07-04 withdraw         在 PVE 回退入口后移除本批 DNS 和 NodePort
+  run-07-04 plan ...         验证 Helm 候选 release 并生成审阅记录
+  run-07-04 upgrade ...      显式调用 Helm release 升级入口
+  run-07-04 record-recovery ... 记录已恢复的 Helm revision
+  run-07-04 upgrade-helm     显式安装已登记的 Helm CLI 版本
+EOF
+}
+
+case "${1:-}" in
+    -h|--help|'') usage; exit 0 ;;
+esac
+
+stage_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+ansible_dir=$(cd -- "$stage_dir/../../../ansible" && pwd)
+state_dir=/home/ops/.local/state/cnpl/pveprod-07-04
+venv=/home/ops/.venvs/cnpl-ansible
+uid_file=/home/ops/.kube/pveprod-07-04.uid
+materials="$state_dir/materials.json"
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+
+[[ "$(id -un)" == ops && "$(hostname -s)" == admin ]] || die "执行端必须是 admin VM 上的 ops。"
+ip -o -4 addr show scope global | awk '$4 == "172.22.92.15/24" { found=1 } END { exit !found }' ||
+    die "未找到登记的 admin IPv4 地址。"
+[[ -x "$venv/bin/ansible-playbook" ]] || die "请先验证 04 的 Ansible 环境。"
+export PATH="/home/ops/.local/bin:$venv/bin:$PATH"
+export ANSIBLE_CONFIG="$ansible_dir/ansible.cfg"
+export PYTHONDONTWRITEBYTECODE=1
+cd -- "$ansible_dir"
+
+phase=$1
+shift
+case "$phase" in
+    preflight|verify) ;;
+    prepare|bootstrap|ha|stage|finish|withdraw|plan|upgrade|record-recovery|upgrade-helm)
+        install -d -m 0700 "$state_dir"
+        exec 9>"$state_dir/operation.lock"
+        flock -n 9 || die "已有一项 07-04 操作在执行。"
+        ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+play() { ansible-playbook "playbooks/$1.yml" "${@:2}"; }
+check() { "$venv/bin/python" "$stage_dir/checks/cluster.py" "$@"; }
+release() { "$venv/bin/python" "$stage_dir/helm/releases.py" "$@"; }
+access() { "$venv/bin/python" "$stage_dir/access/cluster-access.py" "$@"; }
+helm_tools() { bash "$stage_dir/helm/install-helm.sh" "$@" && check tools; }
+
+kubeadm_batch() {
+    [[ -s "$materials" ]] || die "缺少 $materials。请先执行 prepare。"
+    play k8s-cluster-bootstrap -e "@$materials" "$@"
+}
+
+check_pve_https() {
+    local host path expected out
+    while read -r host path expected; do
+        out=$(curl --noproxy '*' --connect-timeout 5 --max-time 15 \
+            --silent --show-error --write-out '%{http_code}' --output /dev/null \
+            --resolve "$host:443:172.22.92.1" "https://$host$path")
+        [[ "$out" == "$expected" ]] || die "$host$path 返回 HTTP $out，预期 $expected"
+        printf '%s%s HTTP %s\n' "$host" "$path" "$out"
+    done <<'EOF'
+console.k8s.internal.egon.top /dashboard/ 200
+console.k8s.internal.egon.top /hubble/ 401
+rancher.egon.top /ping 200
+EOF
+}
+
+case "$phase" in
+    prepare)
+        helm_tools
+        play harbor-helm-charts
+        "$venv/bin/python" "$stage_dir/helm/materials.py" publish "$@"
+        ;;
+    preflight)
+        (($# == 0)) || die "preflight 无额外参数。"
+        check tools
+        kubeadm_batch
+        ;;
+    bootstrap)
+        (($# == 0)) || die "bootstrap 无额外参数。"
+        check tools
+        kubeadm_batch -e pveprod_0704_bootstrap_apply=true
+        play k8s-access-node-firewall
+        release install cilium
+        check baseline
+        check network
+        ;;
+    ha)
+        (($# == 0)) || die "ha 无额外参数。"
+        check baseline
+        temp=$(mktemp "$state_dir/ha-attempt.XXXXXXXX.log")
+        : > "$state_dir/ha.log"
+        if ! "$venv/bin/python" "$stage_dir/checks/api-failover.py" --apply 2>&1 | tee "$temp"; then
+            die "HA 演练未通过，输出已保存至 $temp"
+        fi
+        printf 'cluster UID %s\n' "$(cat "$uid_file")" >> "$temp"
+        cp -- "$temp" "$state_dir/ha.log"
+        ;;
+    stage)
+        (($# == 2)) || die "stage 需要仓库外、尚不存在的绝对导出路径与 TLS 材料目录。"
+        export_dir=$(realpath -m -- "$1")
+        tls_dir=$(realpath -e -- "$2")
+        repo_dir=$(cd -- "$stage_dir/../../../.." && pwd)
+        [[ "$1" == /* && "$export_dir" != "$repo_dir" && "$export_dir" != "$repo_dir/"* &&
+            ! -e "$export_dir" && ! -L "$1" ]] || die "导出路径必须不存在并位于仓库外。"
+        check baseline
+        grep -Fxq "cluster UID $(cat "$uid_file")" "$state_dir/ha.log" ||
+            die "请先完成当前集群 UID 的 ha 演练。"
+        [[ -d "$tls_dir" && "$(stat -c %u:%a "$tls_dir")" == "$(id -u):700" ]] ||
+            die "TLS 材料目录必须由 ops 独占，权限为 0700。"
+        for host in console.k8s.internal.egon.top rancher.egon.top; do
+            leaf="$tls_dir/$host.crt"
+            ca="$tls_dir/ca.crt"
+            if [[ "$host" == console.k8s.internal.egon.top ]]; then
+                ca="$ansible_dir/files/pki/cnpl-lab-root-ca.crt"
+            fi
+            openssl verify -CAfile "$ca" -untrusted "$leaf" -purpose sslserver -verify_hostname "$host" "$leaf"
+        done
+        openssl verify -CAfile "$tls_dir/rancher-public-ca.crt" -purpose sslserver \
+            -verify_hostname rancher.egon.top "$tls_dir/rancher.egon.top.crt"
+        [[ -f "$tls_dir/console.htpasswd" && "$(stat -c %u:%a "$tls_dir/console.htpasswd")" == "$(id -u):600" ]] ||
+            die "缺少由 ops 独占的 console.htpasswd。"
+        release install headlamp
+        release install rancher --ca-file "$tls_dir/rancher-public-ca.crt"
+        access stage --output "$export_dir" --tls-dir "$tls_dir"
+        play k8s-access-node-firewall -e '{"k8s_access_panel_forwarding":true}'
+        ;;
+    finish)
+        (($# == 0)) || die "finish 无额外参数。"
+        check_pve_https
+        play k8s-access-dns
+        bash "$stage_dir/access/verify-access.sh" admin system
+        access verify
+        check panels
+        ;;
+    verify)
+        (($# == 0)) || die "verify 无额外参数。"
+        check baseline
+        check panels
+        access verify
+        bash "$stage_dir/access/verify-access.sh" admin system
+        ;;
+    withdraw)
+        (($# == 0)) || die "withdraw 无额外参数。"
+        while read -r host path; do
+            status=$(curl --noproxy '*' --resolve "$host:443:172.22.92.1" \
+                --silent --max-time 6 --write-out '%{http_code}' --output /dev/null "https://$host$path" || true)
+            if [[ "$status" == 200 || "$status" == 401 ]]; then
+                die "PVE 上仍可访问 $host，请先回退对应入口。"
+            fi
+        done <<'EOF'
+console.k8s.internal.egon.top /dashboard/
+console.k8s.internal.egon.top /hubble/
+rancher.egon.top /ping
+EOF
+        play k8s-access-dns -e '{"k8s_access_dns_enabled":false}'
+        play k8s-access-node-firewall -e '{"k8s_access_panel_forwarding":false}'
+        access withdraw
+        ;;
+    plan|upgrade|record-recovery) release "$phase" "$@" ;;
+    upgrade-helm)
+        (($# == 0)) || die "upgrade-helm 无额外参数。"
+        helm_tools --upgrade
+        ;;
+esac

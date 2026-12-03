@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd -- "$(dirname -- "$0")" && pwd)
+tool=${PROMTOOL:-promtool}
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+python3 "$here/assemble-rules.py" > "$scratch/candidate-rules.yaml"
+cp "$here/tests/rules-test.yaml" "$scratch/tests.yaml"
+"$tool" check rules "$scratch/candidate-rules.yaml"
+"$tool" test rules "$scratch/tests.yaml"

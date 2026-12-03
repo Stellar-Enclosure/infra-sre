@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+owner=cnpl-0901
+gateway_ns=cnpl-0801
+vip=172.22.92.201
+console=console.k8s.internal.egon.top
+dashboard=dashboard.k8s.internal.egon.top
+hubble=hubble.k8s.internal.egon.top
+rancher=rancher.egon.top
+probe=gateway-08.k8s.internal.egon.top
+ca=/etc/pki/tls/certs/ca-bundle.crt
+kubeconfig="$HOME/.kube/pveprod-07-04.conf"
+state="$HOME/.local/state/cnpl/pveprod-09"
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+kube() { kubectl --kubeconfig "$kubeconfig" --request-timeout=20s "$@"; }
+apply() { kube apply --server-side --field-manager "$owner" "$@"; }
+https() {
+    local host=$1 path=$2
+    shift 2
+    curl --noproxy '*' --cacert "$ca" --connect-timeout 3 --max-time 15 \
+        --silent --show-error --resolve "$host:443:$vip" "$@" "https://$host$path"
+}
+
+check_target() {
+    [[ $(id -un) == ops && $(hostname -s) == admin ]] || die 'Run as ops on admin.'
+    [[ $(kube config view --minify -o 'jsonpath={.clusters[0].cluster.server}') == https://api.k8s.internal.egon.top:6443 ]] \
+        || die 'Unexpected Kubernetes API.'
+    [[ $(kube get ns kube-system -o 'jsonpath={.metadata.uid}') == d0273516-a649-4372-8292-01e7b69f9b79 ]] \
+        || die 'Unexpected cluster UID.'
+    [[ $(kube -n "$gateway_ns" get svc cilium-gateway-internal -o 'jsonpath={.status.loadBalancer.ingress[0].ip}') == "$vip" ]] \
+        || die 'Unexpected Gateway VIP.'
+    kube -n "$gateway_ns" get svc cilium-gateway-internal -o json | /usr/bin/python3 -c '
+import json
+import sys
+spec = json.load(sys.stdin)["spec"]
+management = {"172.22.92.15/32", "10.77.21.0/24"}
+if set(spec.get("loadBalancerSourceRanges", [])) not in (management, management | {"172.22.92.1/32"}) or spec.get("allocateLoadBalancerNodePorts") is not False:
+    sys.exit("Gateway management ranges or NodePort setting differs")
+'
+}
+
+without_panel_listeners() {
+    apply "$@" -f - <<'YAML'
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: internal
+  namespace: cnpl-0801
+spec:
+  gatewayClassName: cnpl-internal
+YAML
+}
+
+check_listeners() {
+    /usr/bin/python3 -c '
+import json
+import sys
+
+gateway = json.load(sys.stdin)
+names = {listener["name"] for listener in gateway["spec"]["listeners"]}
+managed = {"probe-http", "probe-https", "console-https", "rancher-https", "dashboard-https", "hubble-https"}
+if names & managed != set(sys.argv[1:]):
+    sys.exit(f"Unexpected Gateway listener result: {sorted(names)}")
+' "$@"
+}
+
+check_routes() {
+    kube get httproute -A -o json | /usr/bin/python3 -c '
+import json
+import sys
+
+expected = {
+    ("cnpl-0801", "probe"): None,
+    ("cnpl-0901", "cnpl-0901-console"): "console-https",
+    ("cnpl-0901", "cnpl-0901-dashboard"): "dashboard-https",
+    ("cnpl-0901", "cnpl-0901-hubble"): "hubble-https",
+    ("cattle-system", "cnpl-0901-rancher"): "rancher-https",
+}
+for route in json.load(sys.stdin)["items"]:
+    meta = route["metadata"]
+    key = (meta["namespace"], meta["name"])
+    if key not in expected:
+        continue
+    section = expected.pop(key)
+    parents = [p for p in route.get("status", {}).get("parents", [])
+               if p["controllerName"] == "io.cilium/gateway-controller"
+               and p["parentRef"]["name"] == "internal"
+               and p["parentRef"].get("namespace", meta["namespace"]) == "cnpl-0801"
+               and p["parentRef"].get("sectionName") == section]
+    ready = {condition["type"] for p in parents for condition in p["conditions"]
+             if condition["status"] == "True" and condition["observedGeneration"] == meta["generation"]}
+    if not {"Accepted", "ResolvedRefs"} <= ready:
+        sys.exit(f"{key} is awaiting Accepted and ResolvedRefs")
+if expected:
+    sys.exit(f"Missing expected routes: {sorted(expected)}")
+'
+}
+
+expect_status() {
+    local host=$1 path=$2 expected=$3 actual
+    actual=$(https "$host" "$path" -o /dev/null -w '%{http_code}')
+    [[ $actual == "$expected" ]] || die "$host$path returned $actual, expected $expected"
+    printf '%s%s %s\n' "$host" "$path" "$actual"
+}
+
+verify() {
+    check_routes || return
+    expect_status "$probe" / 200
+    expect_status "$console" /dashboard 308
+    expect_status "$console" /dashboard/c/main/nodes 200
+    expect_status "$console" /dashboard/c/main/login 302
+    https "$console" /dashboard/clusters/main/api/v1/nodes --fail | /usr/bin/python3 -c '
+import json
+import sys
+
+nodes = json.load(sys.stdin)
+names = {item["metadata"]["name"] for item in nodes.get("items", [])}
+if nodes.get("kind") != "NodeList" or not {"cp01", "infra01", "storage01", "worker01"} <= names:
+    sys.exit("Headlamp did not return the registered cluster nodes")
+print(f"Headlamp NodeList: {len(names)} nodes")
+' || return
+    expect_status "$console" /hubble/ 401
+    expect_status "$console" /hubble/api/control-stream 401
+    expect_status "$console" /unpublished 404
+    expect_status "$dashboard" / 308
+    expect_status "$dashboard" /dashboard/ 200
+    expect_status "$dashboard" /hubble/ 404
+    expect_status "$hubble" / 308
+    expect_status "$hubble" /hubble/ 200
+    expect_status "$hubble" /dashboard/ 404
+    [[ $(https "$rancher" /ping --fail) == pong ]] || die 'Rancher /ping did not return pong.'
+    printf '%s/ping pong\n' "$rancher"
+    expect_status "$rancher" /v3/connect 401
+}
+
+stage() {
+    local material=$1 host name config_sha
+    [[ -d "$material" && ! -L "$material" && $(stat -c '%u:%a' "$material") == "$(id -u):700" ]] \
+        || die 'Material directory must belong to ops with mode 0700.'
+    for name in "$console.crt" "$console.key" "$rancher.crt" "$rancher.key" console.htpasswd; do
+        [[ -f "$material/$name" && ! -L "$material/$name" && $(stat -c '%u:%a' "$material/$name") == "$(id -u):600" ]] \
+            || die "Expected a private file: $name"
+    done
+    [[ $(wc -l < "$material/console.htpasswd") == 1 ]] \
+        && grep -Eq '^root:\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}$' "$material/console.htpasswd" \
+        || die 'Expected one bcrypt entry for root.'
+    for host in "$console" "$rancher"; do
+        openssl verify -CAfile "$ca" -untrusted "$material/$host.crt" \
+            -purpose sslserver -verify_hostname "$host" "$material/$host.crt"
+        diff -q <(openssl x509 -in "$material/$host.crt" -pubkey -noout) \
+            <(openssl pkey -in "$material/$host.key" -pubout) || die "Certificate key mismatch: $host"
+    done
+
+    apply --dry-run=server -f "$here/panel-listeners.yaml" -o json \
+        | check_listeners probe-http probe-https console-https rancher-https dashboard-https hubble-https
+    apply -f "$here/namespace.yaml"
+    kube -n "$owner" create configmap console-proxy --from-file="nginx.conf=$here/console-proxy.conf" --dry-run=client -o json | apply -f -
+    kube -n "$owner" create secret generic hubble-basic-auth --from-file="htpasswd=$material/console.htpasswd" --dry-run=client -o json | apply -f -
+    for host in "$console" "$rancher"; do
+        name="$owner-${host%%.*}-tls"
+        kube -n "$gateway_ns" create secret tls "$name" --cert "$material/$host.crt" \
+            --key "$material/$host.key" --dry-run=client -o json | apply -f -
+    done
+    kube -n cnpl-panel-ingress get secret panel-tls -o json | /usr/bin/python3 -c '
+import json
+import sys
+secret = json.load(sys.stdin)
+if secret.get("type") != "kubernetes.io/tls" or set(secret.get("data", {})) != {"tls.crt", "tls.key"}:
+    sys.exit("Unexpected legacy panel certificate")
+print(json.dumps({
+    "apiVersion": "v1", "kind": "Secret",
+    "metadata": {"namespace": "cnpl-0801", "name": "cnpl-0901-panel-aliases-tls"},
+    "type": secret["type"], "data": secret["data"],
+}))
+' | apply -f -
+    apply --dry-run=server -f "$here/console-proxy.yaml" -f "$here/panel-routes.yaml"
+    apply -f "$here/console-proxy.yaml"
+    config_sha=$(sha256sum "$here/console-proxy.conf")
+    kube -n "$owner" patch deployment console-proxy --type=merge \
+        -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"cnpl.egon.top/nginx-sha256\":\"${config_sha%% *}\"}}}}}"
+    kube --request-timeout=0 -n "$owner" rollout status deployment/console-proxy --timeout=180s
+    apply -f "$here/panel-routes.yaml"
+    apply -f "$here/panel-listeners.yaml"
+    local attempt
+    for attempt in {1..12}; do
+        if (verify); then
+            return
+        fi
+        sleep 2
+    done
+    die 'Gateway routes did not reconcile.'
+}
+
+rollback() {
+    without_panel_listeners --dry-run=server -o json | check_listeners probe-http probe-https
+    without_panel_listeners
+    kube delete -f "$here/panel-routes.yaml" --ignore-not-found
+    kube delete -f "$here/console-proxy.yaml" --ignore-not-found
+    kube -n "$gateway_ns" delete secret "$owner-console-tls" "$owner-rancher-tls" "$owner-panel-aliases-tls" --ignore-not-found
+    kube -n "$owner" delete configmap console-proxy --ignore-not-found
+    kube -n "$owner" delete secret hubble-basic-auth --ignore-not-found
+    expect_status "$probe" / 200
+}
+
+if [[ $# -eq 0 || $1 == --help ]]; then
+    printf 'Usage: stage-panels stage PRIVATE_MATERIAL_DIRECTORY | verify | rollback\n'
+    exit 0
+fi
+check_target
+mkdir -p -m 700 "$state"
+exec 9>"$state/lock"
+flock -n 9 || die 'Another stage 09 operation holds the lock.'
+case "$1" in
+    stage) [[ $# == 2 ]] || die 'Provide the private material directory.'; stage "$2" ;;
+    verify) [[ $# == 1 ]] || die 'Unexpected arguments.'; verify ;;
+    rollback) [[ $# == 1 ]] || die 'Unexpected arguments.'; rollback ;;
+    *) die 'Expected stage, verify or rollback.' ;;
+esac

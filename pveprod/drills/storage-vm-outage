@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+node=${1:?supply storage01 or storage03}
+case "$node" in
+  storage01) vmid=1006; osd=0 ;;
+  storage03) vmid=1008; osd=2 ;;
+  *) printf 'Choose a storage VM that does not host the only RGW instance.\n' >&2; exit 2 ;;
+esac
+duration=${2:-90}
+[[ "$duration" =~ ^[0-9]{2,3}$ && $duration -ge 60 && $duration -le 120 ]]
+
+ssh -J ProdPVE92 -o BatchMode=yes -o ConnectTimeout=7 -o IdentitiesOnly=yes \
+  -i "$HOME/.ssh/id_ed25519_prodpve92" ops@172.22.92.15 bash -s -- "$osd" "$node" <<'ADMIN'
+set -euo pipefail
+export KUBECONFIG=/home/ops/.kube/pveprod-07-04.conf
+test "$(kubectl get ns kube-system -o 'jsonpath={.metadata.uid}')" = d0273516-a649-4372-8292-01e7b69f9b79
+kubectl wait --for=condition=Ready nodes --all --timeout=20s
+test "$(sudo -n ceph health)" = HEALTH_OK
+sudo -n ceph osd ok-to-stop "$1"
+sudo -n ceph mon ok-to-stop "$2"
+ADMIN
+
+ssh -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=8 ProdPVE92 \
+  flock --nonblock --close /run/lock/cnpl-phase10-storage-outage-v2.lock \
+  bash -s -- "$node" "$vmid" "$duration" <<'PVE'
+set -euo pipefail
+node=$1 vmid=$2 duration=$3
+test "$(hostname -s)" = ProdPVE92
+config=$(qm config "$vmid")
+grep -qxF "name: $node" <<<"$config"
+grep -Eq "^scsi1: local-lvm:vm-$vmid-disk-2,.*size=120G" <<<"$config"
+for id in 1006 1007 1008; do
+  test "$(qm status "$id")" = 'status: running'
+done
+
+restore() {
+  if [[ $(qm status "$vmid") == 'status: stopped' ]]; then
+    qm start "$vmid"
+  fi
+}
+trap restore EXIT
+trap 'exit 130' INT TERM HUP
+date -u '+%FT%TZ shutdown submitted'
+qm shutdown "$vmid" --timeout 50
+test "$(qm status "$vmid")" = 'status: stopped'
+date -u '+%FT%TZ target stopped'
+sleep "$duration"
+restore
+test "$(qm status "$vmid")" = 'status: running'
+date -u '+%FT%TZ target restarted'
+trap - EXIT INT TERM HUP
+PVE

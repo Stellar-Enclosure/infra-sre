@@ -1,0 +1,17 @@
+---
+repo_client_enabled: false
+repo_client_k8s_enabled: false
+repo_client_docker_enabled: "{{ (repo_client_k8s_enabled | bool) or inventory_hostname == 'harbor' }}"
+repo_client_gitlab_enabled: "{{ inventory_hostname == 'gitlab' }}"
+repo_client_build_dependencies_enabled: "{{ repo_client_enabled | bool }}"
+repo_client_build_users: [root, ops]
+repo_client_ceph_enabled: false
+repo_client_allow_on_server: false
+repo_client_nexus_fqdn: nexus.svc.internal.egon.top
+repo_client_username: cnpl-reader
+repo_client_password: ""
+repo_client_password_file: /home/ops/.cnpl-secrets/nexus-reader.password
+repo_client_archive_dir: /etc/yum.repos.d/cnpl-disabled
+repo_client_docker_gpg_fingerprint: "060A61C51B558A7F742B77AAC52FEB6B621E9F35"
+repo_client_kubernetes_gpg_fingerprint: "DE15B14486CD377B9E876E1A234654DA9A296436"
+repo_client_ceph_gpg_fingerprint: "74129C0B173B071A3775951AD4A2E50BE451E5B5"

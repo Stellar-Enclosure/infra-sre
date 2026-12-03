@@ -1,0 +1,49 @@
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: InitConfiguration
+bootstrapTokens:
+  - ttl: 15m
+localAPIEndpoint:
+  advertiseAddress: {{ hostvars.cp01.ansible_host }}
+  bindPort: 6443
+nodeRegistration:
+  name: cp01
+  criSocket: unix:///run/containerd/containerd.sock
+  imagePullPolicy: IfNotPresent
+  kubeletExtraArgs:
+    - name: node-ip
+      value: {{ hostvars.cp01.ansible_host }}
+patches:
+  directory: {{ k8s_cluster_kubelet_patch_dir }}
+---
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: ClusterConfiguration
+clusterName: {{ k8s_cluster_name }}
+kubernetesVersion: {{ pveprod_0704_kubernetes_version }}
+controlPlaneEndpoint: {{ k8s_cluster_api_fqdn }}:6443
+imageRepository: {{ pveprod_0704_kubeadm_image_repository }}
+etcd:
+  local:
+    dataDir: /var/lib/etcd
+apiServer:
+  certSANs:
+    - {{ k8s_cluster_api_fqdn }}
+    - {{ k8s_cluster_api_vip }}
+controllerManager:
+  extraArgs:
+    - name: allocate-node-cidrs
+      value: "true"
+    - name: node-cidr-mask-size-ipv4
+      value: "24"
+networking:
+  podSubnet: {{ k8s_cluster_pod_cidr }}
+  serviceSubnet: {{ k8s_cluster_service_cidr }}
+  dnsDomain: cluster.local
+proxy:
+  disabled: true
+---
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+cgroupDriver: systemd
+clusterDNS:
+  - 192.168.20.10
+clusterDomain: cluster.local
