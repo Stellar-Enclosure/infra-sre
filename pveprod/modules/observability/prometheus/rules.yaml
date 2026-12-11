@@ -860,11 +860,11 @@ groups:
   rules:
   - record: cnpl_stellar_test_http_requests_2m
     expr: |
-      sum by (namespace, app) (increase(http_server_requests_seconds_count{job="stellar-enclosure-test",namespace=~"stellar-(platform|system|permission|apps)-test",uri!~"/actuator.*"}[2m]))
+      sum by (namespace, app) (increase(http_server_requests_seconds_count{job="stellar-enclosure-test",namespace=~"ziwei-test",uri!~"/actuator.*"}[2m]))
   - record: cnpl_stellar_test_http_latency_bucket_increase_5m
     expr: |
       sum by (namespace, app, le) (
-        increase(http_server_requests_seconds_bucket{job="stellar-enclosure-test",namespace=~"stellar-(platform|system|permission|apps)-test",uri!~"/actuator.*"}[5m])
+        increase(http_server_requests_seconds_bucket{job="stellar-enclosure-test",namespace=~"ziwei-test",uri!~"/actuator.*"}[5m])
       )
       or on (namespace, app)
       sum by (namespace, app, le) (
@@ -885,7 +885,7 @@ groups:
   - alert: StellarTestHTTP5xxHigh
     expr: |
       (
-        sum by (namespace, app) (increase(http_server_requests_seconds_count{job="stellar-enclosure-test",namespace=~"stellar-(platform|system|permission|apps)-test",uri!~"/actuator.*",status=~"5.."}[2m]))
+        sum by (namespace, app) (increase(http_server_requests_seconds_count{job="stellar-enclosure-test",namespace=~"ziwei-test",uri!~"/actuator.*",status=~"5.."}[2m]))
         / on (namespace, app)
         cnpl_stellar_test_http_requests_2m
       ) > 0.02
@@ -924,15 +924,15 @@ groups:
     expr: |
       (
         max by (namespace, pod, uid) (
-          label_replace(kube_pod_status_ready{job="kube-state-metrics",exported_namespace=~"stellar-(platform|system|permission|apps|web)-test",condition="true"}, "namespace", "$1", "exported_namespace", "(.+)")
-          or kube_pod_status_ready{job="kube-state-metrics",namespace=~"stellar-(platform|system|permission|apps|web)-test",exported_namespace="",condition="true"}
+          label_replace(kube_pod_status_ready{job="kube-state-metrics",exported_namespace=~"ziwei-test",condition="true"}, "namespace", "$1", "exported_namespace", "(.+)")
+          or kube_pod_status_ready{job="kube-state-metrics",namespace=~"ziwei-test",exported_namespace="",condition="true"}
         ) == 0
         or max by (namespace, pod, uid) (
-          increase(cnpl_kube_pod_container_restarts_total{namespace=~"stellar-(platform|system|permission|apps|web)-test"}[5m])
+          increase(cnpl_kube_pod_container_restarts_total{namespace=~"ziwei-test"}[5m])
         ) >= 2
       ) and on (namespace, pod, uid) max by (namespace, pod, uid) (
-        label_replace(kube_pod_owner{job="kube-state-metrics",exported_namespace=~"stellar-(platform|system|permission|apps|web)-test",owner_kind="ReplicaSet",owner_is_controller="true"}, "namespace", "$1", "exported_namespace", "(.+)")
-        or kube_pod_owner{job="kube-state-metrics",namespace=~"stellar-(platform|system|permission|apps|web)-test",exported_namespace="",owner_kind="ReplicaSet",owner_is_controller="true"}
+        label_replace(kube_pod_owner{job="kube-state-metrics",exported_namespace=~"ziwei-test",owner_kind="ReplicaSet",owner_is_controller="true"}, "namespace", "$1", "exported_namespace", "(.+)")
+        or kube_pod_owner{job="kube-state-metrics",namespace=~"ziwei-test",exported_namespace="",owner_kind="ReplicaSet",owner_is_controller="true"}
       )
     for: 3m
     keep_firing_for: 2m
@@ -950,8 +950,8 @@ groups:
   - alert: StellarTestJVMHeapHigh
     expr: |
       (
-        sum by (namespace, app, pod) (jvm_memory_used_bytes{job="stellar-enclosure-test",namespace=~"stellar-(platform|system|permission|apps)-test",area="heap",id=~"(?i).*(old|tenured).*"})
-        / sum by (namespace, app, pod) (jvm_memory_max_bytes{job="stellar-enclosure-test",namespace=~"stellar-(platform|system|permission|apps)-test",area="heap",id=~"(?i).*(old|tenured).*"} > 0)
+        sum by (namespace, app, pod) (jvm_memory_used_bytes{job="stellar-enclosure-test",namespace=~"ziwei-test",area="heap",id=~"(?i).*(old|tenured).*"})
+        / sum by (namespace, app, pod) (jvm_memory_max_bytes{job="stellar-enclosure-test",namespace=~"ziwei-test",area="heap",id=~"(?i).*(old|tenured).*"} > 0)
       ) > 0.85
     for: 5m
     keep_firing_for: 2m
@@ -967,7 +967,7 @@ groups:
       dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-stellar-test/
       runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=StellarTestJVMHeapHigh
   - alert: StellarTestHikariPoolExhausted
-    expr: max by (namespace, app, pod, pool) (hikaricp_connections_pending{job="stellar-enclosure-test",namespace=~"stellar-(platform|system|permission|apps)-test"}) > 0
+    expr: max by (namespace, app, pod, pool) (hikaricp_connections_pending{job="stellar-enclosure-test",namespace=~"ziwei-test"}) > 0
     for: 2m
     keep_firing_for: 2m
     labels:
@@ -984,8 +984,8 @@ groups:
   - alert: StellarTestFlywayJobFailed
     expr: |
       max by (namespace, job_name) (
-        label_replace(kube_job_failed{job="kube-state-metrics",exported_namespace=~"stellar-(platform|permission|apps)-test",job_name=~"(tianshu|shoubing|jianshen|yuheng|yaoguang|tianji)-migrate",condition="true"}, "namespace", "$1", "exported_namespace", "(.+)")
-        or kube_job_failed{job="kube-state-metrics",namespace=~"stellar-(platform|permission|apps)-test",exported_namespace="",job_name=~"(tianshu|shoubing|jianshen|yuheng|yaoguang|tianji)-migrate",condition="true"}
+        label_replace(kube_job_failed{job="kube-state-metrics",exported_namespace=~"ziwei-test",job_name=~"(tianshu|shoubing|jianshen|yuheng|yaoguang|tianji)-migrate",condition="true"}, "namespace", "$1", "exported_namespace", "(.+)")
+        or kube_job_failed{job="kube-state-metrics",namespace=~"ziwei-test",exported_namespace="",job_name=~"(tianshu|shoubing|jianshen|yuheng|yaoguang|tianji)-migrate",condition="true"}
       ) == 1
     labels:
       severity: critical
@@ -1001,7 +1001,7 @@ groups:
   - alert: StellarTestArgoCDOutOfSync
     expr: |
       max by (namespace, name) (label_replace(
-        argocd_app_info{job="argocd",namespace="argocd",name=~"stellar-test-(shared|wave-a|wave-b|wave-c)",dest_namespace=~"stellar-(platform|system|permission|apps|web)-test",sync_status="OutOfSync"},
+        argocd_app_info{job="argocd",namespace="argocd",name=~"ziwei-test-(shared|wave-a|wave-b|wave-c)",dest_namespace=~"ziwei-test",sync_status="OutOfSync"},
         "namespace", "$1", "dest_namespace", "(.+)"
       )) == 1
     for: 5m

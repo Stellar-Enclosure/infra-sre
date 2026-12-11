@@ -50,8 +50,8 @@ IDLE = {
     ("stage12-demo-red", 10, "A"): 'sum(increase(http_server_requests_seconds_count{namespace=~"${namespace:regex}",job="baseline-java",uri=~"${uri:regex}",uri!~"/actuator.*"}[$__rate_interval]))',
     ("stage12-demo-red", 13, "A"): 'sum(increase(traces_spanmetrics_latency_count{service=~"${service:regex}"}[$__rate_interval]))',
     ("stage12-delivery", 9, "A"): 'sum(increase(gitlab_runner_job_duration_seconds_count{runner_name=~"${runner_name:regex}"}[$__rate_interval]))',
-    ("stage12-stellar-test", 4, "A"): 'sum(increase(http_server_requests_seconds_count{job="stellar-enclosure-test",namespace=~"stellar-(platform|system|permission|apps)-test",uri!~"/actuator.*"}[5m]))',
-    ("stage12-stellar-test", 5, "A"): 'sum(increase(http_server_requests_seconds_count{job="stellar-enclosure-test",namespace=~"stellar-(platform|system|permission|apps)-test",uri!~"/actuator.*"}[5m]))',
+    ("stage12-stellar-test", 4, "A"): 'sum(increase(http_server_requests_seconds_count{job="stellar-enclosure-test",namespace=~"ziwei-test",uri!~"/actuator.*"}[5m]))',
+    ("stage12-stellar-test", 5, "A"): 'sum(increase(http_server_requests_seconds_count{job="stellar-enclosure-test",namespace=~"ziwei-test",uri!~"/actuator.*"}[5m]))',
 }
 
 

@@ -127,7 +127,7 @@ class CollectionTests(unittest.TestCase):
             if resource is not workload:
                 self.assertIn(resource, enabled)
         delta = list(render.stellar_objects(workload["data"]["config.alloy"]))
-        self.assertEqual(len(delta), 14)
+        self.assertEqual(len(delta), 5)
         self.assertEqual([resource for resource in enabled if resource not in baseline], delta)
 
     def test_stellar_discovery_uses_exact_java_label_and_port(self):

@@ -1,11 +1,8 @@
-"""Additive telemetry edges for the four Stellar test backend namespaces."""
+"""Additive telemetry edges for the Ziwei (Stellar Enclosure) test namespace."""
 
 MANAGEMENT_LABEL = "stellar.io/management-port"
 STELLAR_NAMESPACES = (
-    "stellar-apps-test",
-    "stellar-permission-test",
-    "stellar-platform-test",
-    "stellar-system-test",
+    "ziwei-test",
 )
 POLICY = "stage12-stellar-test-telemetry"
 ALLOY = {"observability.egon.top/component": "alloy-cluster"}
