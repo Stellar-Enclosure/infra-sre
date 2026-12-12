@@ -1017,3 +1017,38 @@ groups:
       value: '{{ printf "%.3g" $value }}'
       dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-stellar-test/
       runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=StellarTestArgoCDOutOfSync
+  - alert: StellarTestJwksRenewerJobFailed
+    expr: |
+      max by (namespace, job_name) (
+        label_replace(kube_job_failed{job="kube-state-metrics",exported_namespace=~"ziwei-test",job_name=~"stellar-jwks-projection-renewer-.*",condition="true"}, "namespace", "$1", "exported_namespace", "(.+)")
+        or kube_job_failed{job="kube-state-metrics",namespace=~"ziwei-test",exported_namespace="",job_name=~"stellar-jwks-projection-renewer-.*",condition="true"}
+      ) == 1
+    labels:
+      severity: warning
+      cluster: pveprod-07-04
+      component: stellar-enclosure
+      env: test
+    annotations:
+      summary: 星垣测试 JWKS 投影自动续期 Job {{ $labels.job_name }} 失败
+      description: CronJob stellar-jwks-projection-renewer 执行失败。请检查 Job 日志、tianquan-shoubing/tianquan-service JWKS 接口及 RBAC 权限，避免投影公钥 validUntil 过期。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-stellar-test/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=StellarTestJwksRenewerJobFailed
+  - alert: StellarTestJwksAuthUnavailable
+    expr: |
+      sum by (namespace, app) (
+        increase(oauth_authentication_total{job="stellar-enclosure-test",namespace=~"ziwei-test",result="UNAVAILABLE"}[5m])
+      ) >= 3
+    for: 2m
+    keep_firing_for: 2m
+    labels:
+      severity: critical
+      cluster: pveprod-07-04
+      component: stellar-enclosure
+      env: test
+    annotations:
+      summary: 星垣测试 {{ $labels.app }} OAuth/JWKS 验签权威不可用
+      description: 过去 5 分钟内 oauth_authentication_total{result="UNAVAILABLE"} 持续增加。优先检查 stellar-test-*-identity Secret 中 jwks.json 的 validUntil 是否过期或 tianquan-shoubing 是否可达。
+      value: '{{ printf "%.3g" $value }}'
+      dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-stellar-test/
+      runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=StellarTestJwksAuthUnavailable

@@ -386,6 +386,10 @@ tests:
     values: 1x40
   - series: kube_job_status_failed{job="kube-state-metrics",namespace="ziwei-test",job_name="tianji-migrate"}
     values: 1x40
+  - series: kube_job_failed{job="kube-state-metrics",namespace="ziwei-test",job_name="stellar-jwks-projection-renewer-29840000",condition="true"}
+    values: 1x40
+  - series: oauth_authentication_total{job="stellar-enclosure-test",namespace="ziwei-test",app="tianshu-admin",receiver="TIANSHU",result="UNAVAILABLE"}
+    values: 0+2x40
   - series: argocd_app_info{job="argocd",namespace="argocd",dest_namespace="ziwei-test",name="ziwei-test-wave-c",sync_status="OutOfSync"}
     values: 1x40
   - series: argocd_app_info{job="argocd",namespace="argocd",dest_namespace="ziwei-test",name="ziwei-test-shared",sync_status="Synced"}
@@ -484,6 +488,16 @@ tests:
     exp_samples:
     - labels: '{}'
       value: 0
+  - expr: count(ALERTS{alertname="StellarTestJwksRenewerJobFailed",alertstate="firing",env="test",component="stellar-enclosure"}) or vector(0)
+    eval_time: 7m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: count(ALERTS{alertname="StellarTestJwksAuthUnavailable",alertstate="firing",env="test",component="stellar-enclosure"}) or vector(0)
+    eval_time: 7m
+    exp_samples:
+    - labels: '{}'
+      value: 1
 - name: Platform scrape alerts group by job and recover after sustained target failure
   interval: 15s
   input_series:
