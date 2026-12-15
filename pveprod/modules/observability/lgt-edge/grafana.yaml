@@ -40,6 +40,7 @@ grafana.ini:
     check_for_updates: false
     check_for_plugin_updates: false
   security:
+    allow_embedding: true
     cookie_secure: true
     cookie_samesite: lax
   users:

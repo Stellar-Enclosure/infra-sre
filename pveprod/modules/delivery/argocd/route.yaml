@@ -13,6 +13,14 @@ spec:
   rules:
     - matches:
         - path: {type: PathPrefix, value: /}
+      filters:
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            remove:
+              - X-Frame-Options
+            set:
+              - name: Content-Security-Policy
+                value: "frame-ancestors 'self' https://*.stellar.k8s.internal.egon.top;"
       backendRefs:
         - name: argocd-management-edge
           port: 443
