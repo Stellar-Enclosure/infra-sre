@@ -120,15 +120,15 @@ loki.relabel "pods" {
   }
 }
 
-// Canonical trace attributes for the four Stellar Java namespaces. Raw JSON and stream labels stay unchanged.
+// Canonical trace & severity attributes for Ziwei and legacy Stellar Java namespaces.
 loki.process "stellar_trace_metadata" {
   stage.match {
-    selector = "{namespace=~\"stellar-(platform|system|permission|apps)-test\"}"
+    selector = "{namespace=~\"ziwei-(test|prod)|stellar-(platform|system|permission|apps)-test\"}"
     stage.json {
-      expressions = { trace_id = "traceId", span_id = "spanId" }
+      expressions = { trace_id = "traceId", span_id = "spanId", level = "level" }
     }
     stage.structured_metadata {
-      values = { trace_id = "", span_id = "" }
+      values = { trace_id = "", span_id = "", level = "" }
     }
   }
   forward_to = [loki.write.loki.receiver]
@@ -139,13 +139,20 @@ loki.relabel "journal" {
 
   rule {
     source_labels = ["__journal__systemd_unit"]
-    regex         = "nfs-ganesha\\.service|nfs-server\\.service|smb\\.service|smbd\\.service|nmb\\.service|samba\\.service|ceph-[^@]+@(rgw|nfs)\\.[^.]+\\..+\\.service"
+    regex         = "nfs-ganesha\\.service|nfs-server\\.service|smb\\.service|smbd\\.service|nmb\\.service|samba\\.service|ceph-[^@]+@(mon|mgr|osd|mds|rgw|nfs|crash|ceph-exporter)\\..+\\.service"
     action        = "keep"
   }
 
   rule {
     source_labels = ["__journal__systemd_unit"]
     target_label  = "unit"
+  }
+
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    regex         = "ceph-[^@]+@([^.]+)\\..+\\.service"
+    target_label  = "ceph_daemon"
+    replacement   = "$1"
   }
 }
 
@@ -155,10 +162,53 @@ loki.source.journal "storage_services" {
   relabel_rules = loki.relabel.journal.rules
   labels        = {
     cluster = "pveprod",
-    node = sys.env("NODE_NAME"),
-    job = "storage-journal",
+    node    = sys.env("NODE_NAME"),
+    job     = "storage-journal",
   }
-  forward_to    = [loki.write.loki.receiver]
+  forward_to    = [loki.process.node_safe.receiver]
+}
+
+loki.relabel "node_os_journal" {
+  forward_to = []
+
+  rule {
+    source_labels = ["__journal__systemd_unit", "__journal__transport"]
+    regex         = "(kubelet\\.service|containerd\\.service|sshd\\.service|chronyd\\.service|NetworkManager\\.service|systemd-journald\\.service|crond\\.service|auditd\\.service|iscsid\\.service);.*|.*;kernel"
+    action        = "keep"
+  }
+
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    target_label  = "unit"
+  }
+
+  rule {
+    source_labels = ["__journal__transport"]
+    regex         = "kernel"
+    target_label  = "unit"
+    replacement   = "kernel"
+  }
+}
+
+loki.source.journal "node_os" {
+  path          = "/host/journal"
+  max_age       = "15m"
+  relabel_rules = loki.relabel.node_os_journal.rules
+  labels        = {
+    cluster = "pveprod",
+    node    = sys.env("NODE_NAME"),
+    origin  = "k8s-node",
+    job     = "node-journal",
+  }
+  forward_to    = [loki.process.node_safe.receiver]
+}
+
+loki.process "node_safe" {
+  forward_to = [loki.write.loki.receiver]
+  stage.drop {
+    expression          = "(?i)authorization|credential|password|api[_-]?key|signature|access[_-]?key|secret[_-]?key|token|passwd|cookie|private[_ -]?key|cnpl-secrets|-----BEGIN"
+    drop_counter_reason = "stage12_node_sensitive"
+  }
 }
 
 loki.write "loki" {

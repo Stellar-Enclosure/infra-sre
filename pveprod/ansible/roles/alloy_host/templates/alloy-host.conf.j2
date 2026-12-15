@@ -8,7 +8,7 @@ ExecStart=
 ExecStart=/usr/bin/alloy run --server.http.listen-addr=127.0.0.1:12345 --storage.path={{ alloy_host_wal_path }} --stability.level=experimental --disable-reporting=true /etc/alloy/cnpl-stage12.alloy
 User=alloy
 Group=alloy
-SupplementaryGroups=systemd-journal
+SupplementaryGroups=systemd-journal{% if inventory_hostname == 'prodpve92' %} adm{% endif %}
 LoadCredential=ingest-password:/etc/alloy/cnpl-stage12.password
 {% if inventory_hostname == 'prodpve92' %}
 BindReadOnlyPaths=/etc/alloy/cnpl-stage12-hosts:/etc/hosts

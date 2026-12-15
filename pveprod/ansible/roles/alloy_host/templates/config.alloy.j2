@@ -142,13 +142,19 @@ prometheus.remote_write "ingest" {
 loki.relabel "journal" {
   forward_to = []
   rule {
-    source_labels = ["__journal__systemd_unit", "__journal_syslog_identifier"]
-    regex = {{ ('(' + (alloy_host_journal_map[inventory_hostname] | map('regex_escape') | join('|')) + ');.*|.*;cnpl-stage12-alloy-proof') | to_json }}
+    source_labels = ["__journal__systemd_unit", "__journal_syslog_identifier", "__journal__transport"]
+    regex = {{ ('(' + (alloy_host_journal_map[inventory_hostname] | map('regex_escape') | join('|')) + ');.*;.*|.*;cnpl-stage12-alloy-proof;.*|.*;.*;kernel') | to_json }}
     action = "keep"
   }
   rule {
     source_labels = ["__journal__systemd_unit"]
     target_label  = "service"
+  }
+  rule {
+    source_labels = ["__journal__transport"]
+    regex         = "kernel"
+    target_label  = "service"
+    replacement   = "kernel"
   }
   rule {
     source_labels = ["__journal_syslog_identifier"]

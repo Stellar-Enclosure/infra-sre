@@ -18,6 +18,9 @@ specs:
           - matchLabels:
               io.kubernetes.pod.namespace: observability-node
               observability.egon.top/component: alloy-node
+          - matchLabels:
+              io.kubernetes.pod.namespace: ziwei-test
+              app.kubernetes.io/name: tianxuan-service
         toPorts:
           - ports: [{port: "3100", protocol: TCP}]
   - endpointSelector:
