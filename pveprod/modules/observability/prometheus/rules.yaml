@@ -869,17 +869,24 @@ groups:
       or on (namespace, app)
       sum by (namespace, app, le) (
         sum by (service, le) (
-          increase(traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name=~"http .*",span_name!~".*actuator.*",service=~"stellar-enclosure-tianshu-admin|tianquan-shoubing-admin|tianquan-jianshen-admin|stellar-enclosure-yuheng-admin|stellar-enclosure-model-access-service|stellar-enclosure-mcp-access-service|stellar-enclosure-yaoguang-admin|tianji-agent-server|tianji-process-server"}[5m])
+          increase(traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name=~"http .*",span_name!~".*actuator.*",service=~"stellar-enclosure-tianshu-admin|tianquan-shoubing-admin|tianquan-jianshen-admin|tianquan|tianquan-service|stellar-enclosure-yuheng-admin|stellar-enclosure-model-access-service|stellar-enclosure-mcp-access-service|stellar-enclosure-yaoguang-admin|tianji-agent-server|tianji-process-server|tianxuan-service|chuanshe-service|zongren-service|bodu-service|liesi-service"}[5m])
         ) * on (service) group_left (namespace, app) (
           label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="tianshu-admin"}) == 1, "service", "stellar-enclosure-tianshu-admin", "app", ".+")
           or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="tianquan-shoubing"}) == 1, "service", "tianquan-shoubing-admin", "app", ".+")
           or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="tianquan-jianshen"}) == 1, "service", "tianquan-jianshen-admin", "app", ".+")
+          or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="tianquan"}) == 1, "service", "tianquan", "app", ".+")
+          or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="tianquan-service"}) == 1, "service", "tianquan-service", "app", ".+")
           or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="yuheng-admin"}) == 1, "service", "stellar-enclosure-yuheng-admin", "app", ".+")
           or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="model-access-service"}) == 1, "service", "stellar-enclosure-model-access-service", "app", ".+")
           or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="mcp-access-service"}) == 1, "service", "stellar-enclosure-mcp-access-service", "app", ".+")
           or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="yaoguang"}) == 1, "service", "stellar-enclosure-yaoguang-admin", "app", ".+")
           or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="tianji-agent-api"}) == 1, "service", "tianji-agent-server", "app", ".+")
           or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="tianji-process-api"}) == 1, "service", "tianji-process-server", "app", ".+")
+          or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="tianxuan-service"}) == 1, "service", "tianxuan-service", "app", ".+")
+          or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="chuanshe-service"}) == 1, "service", "chuanshe-service", "app", ".+")
+          or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="zongren-service"}) == 1, "service", "zongren-service", "app", ".+")
+          or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="bodu-service"}) == 1, "service", "bodu-service", "app", ".+")
+          or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="liesi-service"}) == 1, "service", "liesi-service", "app", ".+")
         )
       )
   - alert: StellarTestHTTP5xxHigh
@@ -984,8 +991,8 @@ groups:
   - alert: StellarTestFlywayJobFailed
     expr: |
       max by (namespace, job_name) (
-        label_replace(kube_job_failed{job="kube-state-metrics",exported_namespace=~"ziwei-test",job_name=~"(tianshu|shoubing|jianshen|yuheng|yaoguang|tianji)-migrate",condition="true"}, "namespace", "$1", "exported_namespace", "(.+)")
-        or kube_job_failed{job="kube-state-metrics",namespace=~"ziwei-test",exported_namespace="",job_name=~"(tianshu|shoubing|jianshen|yuheng|yaoguang|tianji)-migrate",condition="true"}
+        label_replace(kube_job_failed{job="kube-state-metrics",exported_namespace=~"ziwei-test",job_name=~".*-migrate",condition="true"}, "namespace", "$1", "exported_namespace", "(.+)")
+        or kube_job_failed{job="kube-state-metrics",namespace=~"ziwei-test",exported_namespace="",job_name=~".*-migrate",condition="true"}
       ) == 1
     labels:
       severity: critical

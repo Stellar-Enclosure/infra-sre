@@ -380,7 +380,7 @@ tests:
     values: 100x40
   - series: hikaricp_connections_pending{job="stellar-enclosure-test",namespace="ziwei-test",app="slow",pod="slow-01",pool="main"}
     values: 2x40
-  - series: kube_job_failed{job="kube-state-metrics",namespace="ziwei-test",job_name="tianshu-migrate",condition="true"}
+  - series: kube_job_failed{job="kube-state-metrics",namespace="ziwei-test",job_name="tianquan-v13-datascope-migrate",condition="true"}
     values: 1x40
   - series: kube_job_failed{job="kube-state-metrics",namespace="data-prod",job_name="shoubing-migrate",condition="true"}
     values: 1x40
