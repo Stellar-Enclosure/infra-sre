@@ -4,7 +4,7 @@ MANAGEMENT_LABEL = "stellar.io/management-port"
 STELLAR_NAMESPACES = (
     "ziwei-test",
 )
-POLICY = "stage12-stellar-test-telemetry"
+POLICY = "ziwei-observability-telemetry"
 ALLOY = {"observability.egon.top/component": "alloy-cluster"}
 JAVA = {MANAGEMENT_LABEL: "9090"}
 

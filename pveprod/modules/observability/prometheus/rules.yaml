@@ -869,16 +869,13 @@ groups:
       or on (namespace, app)
       sum by (namespace, app, le) (
         sum by (service, le) (
-          increase(traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name=~"http .*",span_name!~".*actuator.*",service=~"stellar-enclosure-tianshu-admin|tianquan-shoubing-admin|tianquan-jianshen-admin|tianquan|tianquan-service|stellar-enclosure-yuheng-admin|stellar-enclosure-model-access-service|stellar-enclosure-mcp-access-service|stellar-enclosure-yaoguang-admin|tianji-agent-server|tianji-process-server|tianxuan-service|chuanshe-service|zongren-service|bodu-service|liesi-service"}[5m])
+          increase(traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name=~"http .*",span_name!~".*actuator.*",service=~"stellar-enclosure-tianshu-admin|tianquan-service|stellar-enclosure-yuheng-admin|stellar-enclosure-model-access-service|stellar-enclosure-mcp-access-service|stellar-enclosure-yaoguang-admin|tianji-agent-server|tianji-process-server|tianxuan-service|chuanshe-service|zongren-service|bodu-service|liesi-service"}[5m])
         ) * on (service) group_left (namespace, app) (
           label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="tianshu-admin"}) == 1, "service", "stellar-enclosure-tianshu-admin", "app", ".+")
-          or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="tianquan-shoubing"}) == 1, "service", "tianquan-shoubing-admin", "app", ".+")
-          or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="tianquan-jianshen"}) == 1, "service", "tianquan-jianshen-admin", "app", ".+")
-          or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="tianquan"}) == 1, "service", "tianquan", "app", ".+")
           or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="tianquan-service"}) == 1, "service", "tianquan-service", "app", ".+")
           or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="yuheng-admin"}) == 1, "service", "stellar-enclosure-yuheng-admin", "app", ".+")
-          or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="model-access-service"}) == 1, "service", "stellar-enclosure-model-access-service", "app", ".+")
-          or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="mcp-access-service"}) == 1, "service", "stellar-enclosure-mcp-access-service", "app", ".+")
+          or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="yuheng-model-service"}) == 1, "service", "stellar-enclosure-model-access-service", "app", ".+")
+          or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="yuheng-mcp-service"}) == 1, "service", "stellar-enclosure-mcp-access-service", "app", ".+")
           or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="yaoguang"}) == 1, "service", "stellar-enclosure-yaoguang-admin", "app", ".+")
           or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="tianji-agent-api"}) == 1, "service", "tianji-agent-server", "app", ".+")
           or label_replace(max by (namespace, app) (up{job="stellar-enclosure-test",app="tianji-process-api"}) == 1, "service", "tianji-process-server", "app", ".+")
@@ -1027,8 +1024,8 @@ groups:
   - alert: StellarTestJwksRenewerJobFailed
     expr: |
       max by (namespace, job_name) (
-        label_replace(kube_job_failed{job="kube-state-metrics",exported_namespace=~"ziwei-test",job_name=~"stellar-jwks-projection-renewer-.*",condition="true"}, "namespace", "$1", "exported_namespace", "(.+)")
-        or kube_job_failed{job="kube-state-metrics",namespace=~"ziwei-test",exported_namespace="",job_name=~"stellar-jwks-projection-renewer-.*",condition="true"}
+        label_replace(kube_job_failed{job="kube-state-metrics",exported_namespace=~"ziwei-test",job_name=~"ziwei-jwks-projection-renewer-.*",condition="true"}, "namespace", "$1", "exported_namespace", "(.+)")
+        or kube_job_failed{job="kube-state-metrics",namespace=~"ziwei-test",exported_namespace="",job_name=~"ziwei-jwks-projection-renewer-.*",condition="true"}
       ) == 1
     labels:
       severity: warning
@@ -1037,7 +1034,7 @@ groups:
       env: test
     annotations:
       summary: 星垣测试 JWKS 投影自动续期 Job {{ $labels.job_name }} 失败
-      description: CronJob stellar-jwks-projection-renewer 执行失败。请检查 Job 日志、tianquan-shoubing/tianquan-service JWKS 接口及 RBAC 权限，避免投影公钥 validUntil 过期。
+      description: CronJob ziwei-jwks-projection-renewer 执行失败。请检查 Job 日志、tianquan-service JWKS 接口及 RBAC 权限，避免投影公钥 validUntil 过期。
       value: '{{ printf "%.3g" $value }}'
       dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-stellar-test/
       runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=StellarTestJwksRenewerJobFailed
@@ -1055,7 +1052,7 @@ groups:
       env: test
     annotations:
       summary: 星垣测试 {{ $labels.app }} OAuth/JWKS 验签权威不可用
-      description: 过去 5 分钟内 oauth_authentication_total{result="UNAVAILABLE"} 持续增加。优先检查 stellar-test-*-identity Secret 中 jwks.json 的 validUntil 是否过期或 tianquan-shoubing 是否可达。
+      description: 过去 5 分钟内 oauth_authentication_total{result="UNAVAILABLE"} 持续增加。优先检查 ziwei-*-identity Secret 中 jwks.json 的 validUntil 是否过期或 tianquan-service 是否可达。
       value: '{{ printf "%.3g" $value }}'
       dashboard_url: https://grafana.k8s.internal.egon.top/d/stage12-stellar-test/
       runbook_url: https://prometheus.k8s.internal.egon.top/alerts?search=StellarTestJwksAuthUnavailable

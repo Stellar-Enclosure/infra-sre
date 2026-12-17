@@ -452,16 +452,16 @@ def rbac(targets):
     yield from discovery_rbac(sorted({t.namespace for t in targets}))
 
 
-def discovery_rbac(namespaces):
+def discovery_rbac(namespaces, name="stage12-alloy-discovery"):
     rbac_api = "rbac.authorization.k8s.io/v1"
     account = {"kind": "ServiceAccount", "name": "alloy-cluster", "namespace": NS}
     for namespace in namespaces:
-        yield resource("Role", "stage12-alloy-discovery", namespace, api=rbac_api, rules=[
+        yield resource("Role", name, namespace, api=rbac_api, rules=[
             {"apiGroups": [""], "resources": ["pods"], "verbs": ["list", "watch"]},
         ])
-        yield resource("RoleBinding", "stage12-alloy-discovery", namespace, api=rbac_api, subjects=[account],
+        yield resource("RoleBinding", name, namespace, api=rbac_api, subjects=[account],
                        roleRef={"apiGroup": "rbac.authorization.k8s.io", "kind": "Role",
-                                "name": "stage12-alloy-discovery"})
+                                "name": name})
 
 
 def print_items(items):
@@ -525,7 +525,7 @@ def workload_config_map(contents):
 
 
 def stellar_objects(workloads_contents):
-    yield from discovery_rbac(STELLAR_NAMESPACES)
+    yield from discovery_rbac(STELLAR_NAMESPACES, name="ziwei-observability-discovery")
     yield from stellar_policies(cnp)
     yield workload_config_map(workloads_contents + "\n" + stellar_workload_config())
 

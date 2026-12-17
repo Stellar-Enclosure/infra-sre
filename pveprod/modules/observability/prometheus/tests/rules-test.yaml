@@ -386,7 +386,7 @@ tests:
     values: 1x40
   - series: kube_job_status_failed{job="kube-state-metrics",namespace="ziwei-test",job_name="tianji-migrate"}
     values: 1x40
-  - series: kube_job_failed{job="kube-state-metrics",namespace="ziwei-test",job_name="stellar-jwks-projection-renewer-29840000",condition="true"}
+  - series: kube_job_failed{job="kube-state-metrics",namespace="ziwei-test",job_name="ziwei-jwks-projection-renewer-29840000",condition="true"}
     values: 1x40
   - series: oauth_authentication_total{job="stellar-enclosure-test",namespace="ziwei-test",app="tianshu-admin",receiver="TIANSHU",result="UNAVAILABLE"}
     values: 0+2x40
@@ -415,15 +415,15 @@ tests:
   - series: traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name="egon.tianquan.shoubing.v1.IdentityDirectoryService/BatchGetIdentityProfiles",service="tianji-process-server",le="+Inf"}
     values: 0+100x40
   # The fallback uses its own latency bucket counts, even when HTTP counters show high traffic.
-  - series: up{job="stellar-enclosure-test",namespace="ziwei-test",app="tianquan-shoubing"}
+  - series: up{job="stellar-enclosure-test",namespace="ziwei-test",app="tianquan-service"}
     values: 1x40
-  - series: http_server_requests_seconds_count{job="stellar-enclosure-test",namespace="ziwei-test",app="tianquan-shoubing",uri="/api",status="200"}
+  - series: http_server_requests_seconds_count{job="stellar-enclosure-test",namespace="ziwei-test",app="tianquan-service",uri="/api",status="200"}
     values: 0+100x40
-  - series: traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name="http post",service="tianquan-shoubing-admin",le="1"}
+  - series: traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name="http post",service="tianquan-service",le="1"}
     values: 0+0x40
-  - series: traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name="http post",service="tianquan-shoubing-admin",le="2"}
+  - series: traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name="http post",service="tianquan-service",le="2"}
     values: 0+1x40
-  - series: traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name="http post",service="tianquan-shoubing-admin",le="+Inf"}
+  - series: traces_spanmetrics_latency_bucket{source="tempo",span_kind="SPAN_KIND_SERVER",span_name="http post",service="tianquan-service",le="+Inf"}
     values: 0+1x40
   # The selected Micrometer histogram stays fast even if Tempo reports slow spans.
   - series: up{job="stellar-enclosure-test",namespace="ziwei-test",app="tianshu-admin"}
