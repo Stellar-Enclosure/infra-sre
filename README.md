@@ -14,7 +14,7 @@
 ## 与 `platform-deploy/` 的分权边界
 
 - **`infra-sre/`（本目录，低频变更）**：负责物理机/虚拟化、网络/VPN/DNS/CA、Kubernetes 与 CNI/Gateway、外部中间件与存储（`data-test`/`data-prod`）、CI/CD 平台、全栈可观测（`observability`）与备份灾备。
-- **`platform-deploy/`（业务应用拓扑，高频变更）**：仅维护星垣微服务工作负载、GAMMA 东西向路由、应用级 RBAC 及对接本底座的环境 Overlay（`overlays/pve-test/` 等），通过 Harbor 镜像摘要、Gateway 域名、数据服务 DNS、Alloy 采集/OTLP 端点与 CEL 标签对接。
+- **`platform-deploy/`（业务应用拓扑，高频变更）**：仅维护星垣微服务工作负载、GAMMA 东西向路由、应用级 RBAC 及对接本底座的环境 Overlay（例如 `overlays/pve-test/` 按共享底座 `foundation/` 与业务域 `apps/<域>/` 组织 Argo CD Application），通过 Harbor 镜像摘要、Gateway 域名、数据服务 DNS、Alloy 采集/OTLP 端点与 CEL 标签对接。
 
 ## 常用运维入口
 

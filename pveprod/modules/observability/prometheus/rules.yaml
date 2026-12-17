@@ -1001,7 +1001,7 @@ groups:
   - alert: StellarTestArgoCDOutOfSync
     expr: |
       max by (namespace, name) (label_replace(
-        argocd_app_info{job="argocd",namespace="argocd",name=~"ziwei-test-(shared|wave-a|wave-b|wave-c)",dest_namespace=~"ziwei-test",sync_status="OutOfSync"},
+        argocd_app_info{job="argocd",namespace="argocd",name=~"ziwei-test-.+",dest_namespace=~"ziwei-test",sync_status="OutOfSync"},
         "namespace", "$1", "dest_namespace", "(.+)"
       )) == 1
     for: 5m

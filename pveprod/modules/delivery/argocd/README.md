@@ -14,9 +14,12 @@ Cilium 以实测连接地址追加 X-Forwarded-For。边缘代理从可信 ingre
 
 ```bash
 argocd login argocd.k8s.internal.egon.top --grpc-web --skip-test-tls \
-  --server-crt "$HOME/.cnpl-pki/root/ca.crt"
+  --server-crt "$HOME/.cnpl-pki/root/ca.crt" \
+  --username admin --password "$(cat "$HOME/.cnpl-secrets/stage11-argocd/admin.password")"
 ```
 
-应用通过各自 AppProject 授权，资源归属使用 Argo CD 注解跟踪。
+当前禁用 Dex/SSO，`admin` 是唯一本地登录账号；安装阶段由 `stage install` 生成 48 字节随机口令写入 admin 跳板机的 `~/.cnpl-secrets/stage11-argocd/admin.password`（同目录保存 CLI/API 令牌 `api-token`），并以 bcrypt 哈希直接写入 `Secret/argocd-secret`（集群中不保留 `argocd-initial-admin-secret`）。
+
+应用通过各自 AppProject 授权，资源归属使用 Argo CD 注解（`argocd.argoproj.io/tracking-id`）配合 `FailOnSharedResource=true` 跟踪。星垣测试环境（`AppProject/ziwei-test` → 命名空间 `ziwei-test`）按共享底座与业务域拆分为 `ziwei-test-foundation`（`overlays/pve-test/foundation`）与 `ziwei-test-<业务域>`（`overlays/pve-test/apps/<业务域>`），由 Prometheus `StellarTestArgoCDOutOfSync` 规则统一匹配 `ziwei-test-.+` 监控失步状态。
 
 `./stage verify` 检查 HTTPRoute 和管理 HTTPS。紧急下线入口使用 `./stage withdraw`，仅移除 Argo CD 自己的 Gateway listener 和 HTTPRoute。保留 Argo CD 应用、CRD、Secret、数据与同步状态。恢复入口时执行 `./stage edge materials.lock.json`，随后执行 `./stage verify`。

@@ -390,9 +390,9 @@ tests:
     values: 1x40
   - series: oauth_authentication_total{job="stellar-enclosure-test",namespace="ziwei-test",app="tianshu-admin",receiver="TIANSHU",result="UNAVAILABLE"}
     values: 0+2x40
-  - series: argocd_app_info{job="argocd",namespace="argocd",dest_namespace="ziwei-test",name="ziwei-test-wave-c",sync_status="OutOfSync"}
+  - series: argocd_app_info{job="argocd",namespace="argocd",dest_namespace="ziwei-test",name="ziwei-test-yaoguang",sync_status="OutOfSync"}
     values: 1x40
-  - series: argocd_app_info{job="argocd",namespace="argocd",dest_namespace="ziwei-test",name="ziwei-test-shared",sync_status="Synced"}
+  - series: argocd_app_info{job="argocd",namespace="argocd",dest_namespace="ziwei-test",name="ziwei-test-foundation",sync_status="Synced"}
     values: 1x40
   - series: argocd_app_info{job="argocd",namespace="argocd",dest_namespace="ziwei-test",name="baseline-something",sync_status="OutOfSync"}
     values: 1x40
